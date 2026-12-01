@@ -54,6 +54,7 @@ The simulator can't do face tracking. Test on a real iPhone X or newer, not an S
   node tests/interrogation.test.mjs
   ```
 - The interrogation mode (cop + cat) lives in `web/interrogation.js` (logic, no DOM) and the "interrogation" section of `web/app.js` (screens). Its balance (8 questions, "LIAR!" at 60%, face veto 0.35) was chosen by replaying real games from the phone's game log (`Documents/tellmapper-log.jsonl`, copy it off with `xcrun devicectl device copy from …`); the simulated players in `tests/interrogation.test.mjs` are a safety check, not a prediction. Re-run them after changing the detector.
+- Each round ends with the lineup (`LINEUP_SIZE` = 4 top suspects, "Is it THIS card?"). Lineup answers sharpen the final guess and train the detector but never squirt the cat, don't count towards the lie score, and don't count towards the player's lie rate.
 - The app sends small camera pictures (`TellMapperNative.snap`) while a face stage is on screen (`cmd: rec`). They feed the live preview and the replays, live only in memory, and are never exported.
 
 ## Art (for whoever polishes the graphics)

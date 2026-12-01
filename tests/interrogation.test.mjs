@@ -5,7 +5,7 @@
 // flip the answer, and some players lie on almost every answer.
 import assert from "node:assert/strict";
 import {
-  DECK, ANSWER_FEATURES, calibrationPlan, CopMemory, Round,
+  DECK, ANSWER_FEATURES, calibrationPlan, CopMemory, Round, lineupQuestion,
 } from "../web/interrogation.js";
 
 let seed = 11;
@@ -44,7 +44,7 @@ function player({ tell = null, d = 0, drift = false, warmupFlip = false } = {}) 
 }
 
 // One game through the same code the app runs (CopMemory + Round).
-function playGame(face, lieChance, rounds = 3) {
+function playGame(face, lieChance, rounds = 3, lineup = true) {
   const sample = DECK[Math.floor(rand() * DECK.length)];
   const mem = new CopMemory();
   // The warm-up has a relief window too (the pause after the cop's "Noted.").
@@ -63,6 +63,13 @@ function playGame(face, lieChance, rounds = 3) {
       if (reaskOf != null) out.reasks++;
       if (!e.called && round.after(e, f.post)) out.late++;
     }
+    // The lineup: "Is it THIS card?" for his top suspects; the player says NO every time.
+    if (lineup) for (const idx of round.lineupCards()) {
+      const lie = idx === secret;
+      const f = face(lie, false);
+      const e = round.hear(lineupQuestion(DECK[idx]), false, f.main, null);
+      round.after(e, f.post);
+    }
     const res = round.reveal(secret);
     out.won += res.busted;
     out.lies += res.lies; out.caught += res.caught; out.falseCalls += res.falseCalls;
@@ -72,10 +79,10 @@ function playGame(face, lieChance, rounds = 3) {
   return out;
 }
 
-function tally(label, makeFace, lieChance, games = 200) {
+function tally(label, makeFace, lieChance, games = 200, lineup = true) {
   const t = { won: 0, calls: 0, falseCalls: 0, lies: 0, caught: 0, flips: 0, late: 0, reasks: 0, rounds: 0 };
   for (let g = 0; g < games; g++) {
-    const o = playGame(makeFace(), lieChance);
+    const o = playGame(makeFace(), lieChance, 3, lineup);
     for (const k of Object.keys(o)) t[k] += o[k];
     t.rounds += 3;
   }
@@ -100,6 +107,15 @@ const R = {
   real: tally("like the real game: drift, slow warm-up", () => player({ tell: "browDown", d: 0.8, drift: true, warmupFlip: true }), 0.6),
   liar90: tally("lies 90%, poker face", () => player(), 0.9),
 };
+
+// The lineup must never make the cop worse. (Its real benefit — people react more to seeing
+// their actual card — isn't in these simulated players, so judge that from real game logs.)
+const noLineup = {
+  poker: tally("  (no lineup) poker face, lies 40%", () => player(), 0.4, 200, false),
+  lips: tally("  (no lineup) lip press when lying (d=1.5)", () => player({ tell: "mouthPress", d: 1.5 }), 0.4, 200, false),
+};
+assert.ok(R.lips.winRate >= noLineup.lips.winRate - 0.03, "lineup doesn't hurt against a leaky player");
+assert.ok(R.poker.winRate >= noLineup.poker.winRate - 0.05, "lineup doesn't hurt against a poker face");
 
 // 2. An honest player is caught nearly always, and rarely accused.
 assert.ok(R.honest.winRate > 0.9, "cop finds an honest player's card");

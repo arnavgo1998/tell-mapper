@@ -28,7 +28,10 @@ export const QUESTIONS = [
   { id: "jack", text: "Is it a Jack?", test: (c) => c.r === "J" },
   { id: "man", text: "Is it a King or a Jack?", test: (c) => c.r !== "Q" },
 ];
-export const questionById = (id) => QUESTIONS.find((q) => q.id === id);
+// The lineup finale: "Is it THIS card?" about one specific card.
+export const LINEUP_SIZE = 4;
+export const lineupQuestion = (card) => ({ id: "is-" + card.id, text: "Is it THIS card?", card, lineup: true, test: (c) => c.id === card.id });
+export const questionById = (id) => QUESTIONS.find((q) => q.id === id) || (id?.startsWith("is-") ? lineupQuestion(DECK.find((c) => c.id === id.slice(3))) : undefined);
 
 // ---------------------------------------------------------------- warm-up plan
 // n questions about a card everyone can see. Half say TRUTH, half say LIE, and the
@@ -316,7 +319,10 @@ export class CopMemory {
       if (x.reask) { this.reask.n++; this.reask.lies += x.lie ? 1 : 0; }
     }
     for (const x of items) this.samples.push({ f: x.f, lie: x.lie, w: 1, warm: false });
-    this.rounds.push({ lies: items.filter((x) => x.lie).length, n: items.length });
+    // The lineup is a forced format (mostly "NO" to cards that aren't yours), so it teaches
+    // the face but doesn't count towards how often this player chooses to lie.
+    const chosen = items.filter((x) => !x.lineup);
+    this.rounds.push({ lies: chosen.filter((x) => x.lie).length, n: chosen.length });
     this.retrain();
   }
   retrain() {
@@ -401,7 +407,13 @@ export class Round {
     return { q: nextQuestion(this.cs, { noise: this.mem.lieRate, rand }), reaskOf: null };
   }
 
+  // The lineup: his top suspects, most likely first (shown in a shuffled order by the app).
+  lineupCards(n = LINEUP_SIZE) {
+    return this.cs.belief.map((p, i) => [p, i]).sort((a, b) => b[0] - a[0]).slice(0, n).map(([, i]) => i);
+  }
+
   // Hear an answer. Flip-flopping on a re-ask is an automatic "LIAR!".
+  // Lineup answers never trigger a call: they only sharpen his final guess.
   hear(q, ans, fRaw, reaskOf = null) {
     const { rel, hid } = this.mem.observe(fRaw);
     const e = { q, ans, f: rel, hid, pFace: this.mem.predictIn(rel, reaskOf != null), reaskOf, called: false, flip: false, late: false, p: 0 };
@@ -414,7 +426,8 @@ export class Round {
     }
     this.rebuild();
     e.p = e.flip ? 1 : this.lieChance(this.log.length - 1);
-    if (e.p >= this.callAt && e.pFace >= this.faceVeto) e.called = true;
+    e.lineup = !!q.lineup;
+    if (!e.lineup && e.p >= this.callAt && e.pFace >= this.faceVeto) e.called = true;
     this.judge(e);
     return e;
   }
@@ -422,6 +435,7 @@ export class Round {
   // The relief window for a believed answer. Returns true if the cop changes his mind.
   after(e, postRaw) {
     if (e.called || !postRaw) return false;
+    if (e.lineup) { Object.assign(e.f, this.mem.addPost(e.hid, postRaw)); e.pFace = this.mem.predictIn(e.f, false); this.rebuild(); return false; }
     Object.assign(e.f, this.mem.addPost(e.hid, postRaw));
     e.pFace = this.mem.predictIn(e.f, e.reaskOf != null);
     this.rebuild();
@@ -440,7 +454,7 @@ export class Round {
         : { kind: "face", ...(this.mem.det.explain(e.f) || {}) };
     // Suspicious = clearly more suspicious than usual FOR THIS PLAYER (a frequent liar starts
     // every answer near their lie rate, so a fixed bar would make him nag on every answer).
-    e.suspicious = !e.called && e.p >= Math.max(SUSPECT_AT, this.mem.lieRate + SUSPECT_MARGIN);
+    e.suspicious = !e.called && !e.lineup && e.p >= Math.max(SUSPECT_AT, this.mem.lieRate + SUSPECT_MARGIN);
   }
 
   // Beliefs about the card from every answer, each trusted by (1 - its face/timing lie chance).
@@ -482,10 +496,12 @@ export class Round {
       // A flip-flop proves one of the two answers was a lie: credit whichever it was.
       if (e.flip) { const liar = e.lie ? e : this.log[e.reaskOf]; liar.exposed = true; }
     }
-    const lies = this.log.filter((e) => e.lie).length;
-    const caught = this.log.filter((e) => e.lie && (e.called || e.exposed)).length;
-    const falseCalls = this.log.filter((e) => e.called && !e.lie && !e.flip).length;
-    this.mem.learnRound(this.log.map((e) => ({ f: e.f, lie: e.lie ? 1 : 0, reask: e.reaskOf != null })));
+    // Lineup answers don't score as lies (naming the card is already worth 2), but he learns from them.
+    const scored = this.log.filter((e) => !e.lineup);
+    const lies = scored.filter((e) => e.lie).length;
+    const caught = scored.filter((e) => e.lie && (e.called || e.exposed)).length;
+    const falseCalls = scored.filter((e) => e.called && !e.lie && !e.flip).length;
+    this.mem.learnRound(this.log.map((e) => ({ f: e.f, lie: e.lie ? 1 : 0, reask: e.reaskOf != null, lineup: e.lineup })));
     // Points: lies decide the round; naming the card is a 2-point bonus.
     const busted = this.guess() === secretIdx;
     const slipped = lies - caught;
