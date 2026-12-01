@@ -11,9 +11,9 @@ import {
   demoSession, traces, framesToCSV, describeBlend,
 } from "./analysis.js";
 import {
-  DECK, practicePlan, PRACTICE_BLOCK, answerFeatures, afterFeatures, CopMemory, Round, QUESTIONS_PER_ROUND,
+  DECK, practicePlan, PRACTICE_BLOCK, PRACTICE_FRUITS, answerFeatures, afterFeatures, CopMemory, Round, QUESTIONS_PER_ROUND,
 } from "./interrogation.js";
-import { cardSVG, catSVG, pistolSVG } from "./art.js";
+import { fruitSVG, catSVG, pistolSVG } from "./art.js";
 
 const MP_VERSION = "0.10.14";
 const MP_BASE = `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${MP_VERSION}`;
@@ -1072,10 +1072,10 @@ $("btn-csv").addEventListener("click", () => {
 });
 
 // ---------------------------------------------------------------- interrogation: cop + cat
-// Warm-up (12 known truths/lies about a visible card) teaches the cop your tells.
-// Then 3 rounds: you hold a card in your head, he asks 8 yes/no questions, and every
+// Practice (12 known truths/lies about a visible fruit) teaches the cop your tells.
+// Then 3 rounds: you hold a fruit in your head, he asks 8 yes/no questions, and every
 // "LIAR!" squirts the cat. He seals his guess, you reveal, and the revealed answers
-// become new known truths/lies, so he keeps learning. The cop never sees your card
+// become new known truths/lies, so he keeps learning. The cop never sees your fruit
 // until his guess is sealed.
 const INT_ROUNDS = 3;
 const roundAll = (f) => Object.fromEntries(Object.entries(f).map(([k, v]) => [k, r2(v)]));
@@ -1086,10 +1086,10 @@ const AFTER_TAP_MS = 600;   // keep watching your face briefly after you answer
 const RELIEF_MS = 1300;     // after "I believe you": watch for the relief smirk / blink rebound
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
-const COP_WARMUP_OPEN = "Practice round. I can see this card. I'll tell you when to lie and when to tell the truth, 3 questions at a time. I'm studying you.";
+const COP_WARMUP_OPEN = "Practice round. I can see this fruit. I'll tell you when to lie and when to tell the truth, 3 questions at a time. I'm studying you.";
 const COP_WARMUP_LIE = ["A lie. Noted.", "Lie! Writing that down.", "Fibber. Interesting…", "That's a lie. I see how you do it."];
 const COP_WARMUP_TRUE = ["True. Noted.", "Mm-hm. Honest.", "That's true.", "Correct. Go on."];
-const COP_ROUND_OPEN = ["Alright, wise guy. What's the card?", "Let's try this again.", "Last chance to come clean."];
+const COP_ROUND_OPEN = ["Alright, wise guy. What's the fruit?", "Let's try this again.", "Last chance to come clean."];
 const COP_BELIEVE = ["Hm. Fine.", "I'll allow it.", "…for now.", "Sure. Sure.", "Okay.", "Noted."];
 const COP_LIAR = ["LIAR! Sorry, Whiskers.", "Don't lie to me!", "Your face says otherwise!", "Nice try, pal!", "I saw that!"];
 const COP_REASK = ["Let me ask that again…", "Hold on. Once more…", "Humour me. Again…"];
@@ -1125,8 +1125,8 @@ function pcard(c, tag = "div") {
   const el = document.createElement(tag);
   el.className = "pcard" + (c ? "" : " back");
   if (tag === "button") el.type = "button";
-  el.innerHTML = c ? cardSVG(c) : "";
-  if (c) el.setAttribute("aria-label", c.id);
+  el.innerHTML = c ? fruitSVG(c) : "";
+  if (c) el.setAttribute("aria-label", c.name);
   return el;
 }
 
@@ -1231,13 +1231,13 @@ async function startInterrogation() {
     escapes: 0, calls: { right: 0, wrong: 0 }, lies: { told: 0, caught: 0 }, answers: [], current: null,
     score: { you: 0, cop: 0 },
   };
-  const sample = pick(DECK);
+  const sample = pick(PRACTICE_FRUITS);
   enterInterroScreen("Warm-up", sample);
   copSay(COP_WARMUP_OPEN);
   await wait(2800);
 
-  // Practice round in blocks: LIE on the next 3, TRUTH on the next 3 (6 of each). The card
-  // is visible, so the truth of each answer comes from the card even if you slip up.
+  // Practice round in blocks: LIE on the next 3, TRUTH on the next 3 (6 of each). The fruit
+  // is visible, so the truth of each answer comes from the fruit even if you slip up.
   const raw = [], allFrames = [];
   const plan = practicePlan(sample);
   let lies = 0;
@@ -1285,7 +1285,7 @@ async function startInterrogation() {
 function goPick() {
   const I = state.interro;
   show("pick");
-  $("pick-title").textContent = `Round ${I.round + 1} of ${INT_ROUNDS}: pick a card. In your head.`;
+  $("pick-title").textContent = `Round ${I.round + 1} of ${INT_ROUNDS}: pick a fruit. In your head.`;
   const grid = $("pick-grid");
   grid.replaceChildren(...DECK.map((c) => pcard(c)));
   $("btn-picked").onclick = runRound;
@@ -1359,7 +1359,7 @@ function goReveal() {
   show("reveal");
   Sfx.play("stamp");
   $("rv-title").textContent = "The cop has sealed his guess";
-  $("rv-lede").textContent = "Now tap the card you really picked. Honestly. The cat is watching.";
+  $("rv-lede").textContent = "Now tap the fruit you really picked. Honestly. The cat is watching.";
   $("envelope").classList.remove("open");
   $("env-card").replaceChildren();
   $("rv-evidence").hidden = true;
@@ -1398,12 +1398,12 @@ async function revealRound(secretIdx) {
   $("envelope").classList.add("open");
   $("env-card").replaceChildren(pcard(DECK[guess]));
   const busted = guess === secretIdx;
-  if (busted) { I.sprays++; shake(); haptic(); } else I.escapes++; // naming the card = one big squirt
+  if (busted) { I.sprays++; shake(); haptic(); } else I.escapes++; // naming the fruit = one big squirt
   const youWin = points.you > points.cop, copWin = points.cop > points.you;
   $("rv-title").textContent = youWin ? `You win the round, ${points.you}–${points.cop}!`
     : copWin ? `The cop wins it, ${points.cop}–${points.you}.` : `Dead heat, ${points.you}–${points.cop}.`;
   Sfx.play(youWin ? "fanfare" : copWin ? "busted" : "blip");
-  $("rv-lede").textContent = `${busted ? `He named your card: ${secret.id}. +2 to the cop.` : `He guessed ${DECK[guess].id}, but you had ${secret.id}. +2 to you.`} `
+  $("rv-lede").textContent = `${busted ? `He named your fruit: ${secret.name}. +2 to the cop.` : `He guessed ${DECK[guess].name}, but you had ${secret.name}. +2 to you.`} `
     + `Every caught lie scores for him; every lie that slipped by, or wrong accusation, scores for you. Total so far: you ${I.score.you}, cop ${I.score.cop}.`;
   grid.hidden = true;
   $("rv-sum").innerHTML = [

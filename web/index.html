@@ -30,9 +30,9 @@
       </header>
 
       <div class="how-cards">
-        <div class="how-card c1"><span class="num">1</span><b>Practice</b><span>12 questions about a card the cop can see: lie on 3, tell the truth on 3, and repeat. He learns what your lies look like.</span></div>
-        <div class="how-card c2"><span class="num">2</span><b>Lie to the cop</b><span>Pick a card in your head. He gets 8 yes/no questions. Lie whenever you like. Say your answers out loud.</span></div>
-        <div class="how-card c3"><span class="num">3</span><b>Save the cat</b><span>Every <q>LIAR!</q> squirts Mr. Whiskers and scores for the cop. Every lie that slips by scores for you. Naming your card is +2.</span></div>
+        <div class="how-card c1"><span class="num">1</span><b>Practice</b><span>12 questions about a fruit the cop can see: lie on 3, tell the truth on 3, and repeat. He learns what your lies look like.</span></div>
+        <div class="how-card c2"><span class="num">2</span><b>Lie to the cop</b><span>Pick a fruit in your head. He gets 8 yes/no questions. Lie whenever you like. Say your answers out loud.</span></div>
+        <div class="how-card c3"><span class="num">3</span><b>Save the cat</b><span>Every <q>LIAR!</q> squirts Mr. Whiskers and scores for the cop. Every lie that slips by scores for you. Naming your fruit is +2.</span></div>
       </div>
 
       <p id="sensor-line" class="sensor-line"></p>
@@ -230,9 +230,9 @@
       </div>
     </section>
 
-    <!-- 8. PICK A CARD -->
+    <!-- 8. PICK A FRUIT -->
     <section hidden id="screen-pick" class="screen center">
-      <h2 class="title-sticker" id="pick-title">Pick a card. In your head.</h2>
+      <h2 class="title-sticker" id="pick-title">Pick a fruit. In your head.</h2>
       <p class="lede">Don't tap it. Don't say it. Just remember it. The cop gets 8 questions, and you can lie as much as you like.</p>
       <div class="deck-grid" id="pick-grid"></div>
       <div class="actions"><button id="btn-picked" class="btn primary" type="button">Got it. Bring in the cop</button></div>
@@ -242,7 +242,7 @@
     <section hidden id="screen-reveal" class="screen">
       <h2 class="title-sticker" id="rv-title">The cop has sealed his guess</h2>
       <div class="envelope" id="envelope"><span class="env-seal">✉️🔒</span><div class="env-card" id="env-card"></div></div>
-      <p class="lede" id="rv-lede">Now tap the card you really picked. Honestly. The cat is watching.</p>
+      <p class="lede" id="rv-lede">Now tap the fruit you really picked. Honestly. The cat is watching.</p>
       <div class="deck-grid tappable" id="reveal-grid"></div>
       <section class="panel" id="rv-evidence" hidden>
         <h3>The evidence</h3>
@@ -272,7 +272,7 @@
       <section class="panel">
         <h3>Your tells</h3>
         <ol class="tells" id="case-tells"></ol>
-        <p class="fine">Learned from every answer whose truth we know: the warm-up plus each round after you revealed your card.</p>
+        <p class="fine">Learned from every answer whose truth we know: the practice round plus each round after you revealed your fruit.</p>
       </section>
       <div class="actions wrap">
         <button id="btn-case-again" class="btn primary" type="button">Rematch</button>

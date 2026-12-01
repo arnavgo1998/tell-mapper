@@ -58,9 +58,11 @@ The simulator can't do face tracking. Test on a real iPhone X or newer, not an S
 
 ## Art (for whoever polishes the graphics)
 
+The game uses 12 fruits (it used to use playing cards).
+
 All drawn art lives in `web/art.js` as functions returning SVG strings. The game only calls these, so they can be redrawn freely (hand-written SVG, or swap in image files) as long as the signatures and states stay the same:
 
-- `cardSVG(card)` — a full card face, viewBox 100×140, shown from ~85 px wide (pick grid) up to ~150 px. `card` is `{ r: "J"|"Q"|"K", s: "♥"|"♦"|"♣"|"♠" }`. All 12 must be distinguishable at 85 px: rank (King: crown + beard; Queen: crown + long hair; Jack: feathered cap, young) and suit (♥ crimson + rose, ♦ orange + diamond lattice + sceptre, ♣ black + emerald + clover, ♠ black + silver + sword). Red suits use red ink, black suits true black, never blue.
+- `fruitSVG(fruit)` — one of the 12 fruits on a card-shaped tile, viewBox 100×140, shown from ~85 px wide (pick grid) up to ~150 px, with its name underneath. `fruit` comes from `DECK` in `web/interrogation.js` (`{ id, name, colour, …features }`). The drawing must show what the questions ask about: the colour (red, yellow, green, orange, purple) and the one obvious feature (strawberry seeds on the outside, cherries as a pair, a long banana, a spiky pineapple, a striped watermelon, a fuzzy peach). Lemon and lime are the sour ones.
 - `catSVG(level, shock)` — Mr. Whiskers, viewBox 124×112, shown ~104 px wide. `level` 0 dry and smug · 1 damp and annoyed · 2 soaked (slicked fur, puddle) · 3 drenched (towel on head). `shock = true` is the instant the water hits (fur puffs, eyes huge). Elements with class `drip` / `splash` are animated by `web/styles.css`.
 - `pistolSVG()` — the water pistol pointing left, viewBox 70×48.
 - Gradient/clip ids must be unique per call (use the `nid()` helper): the same art appears many times on one page.

@@ -1,8 +1,8 @@
 // Tell Mapper — "Interrogation" mode: the cop's brain.
 //
-// You hold a secret court card (J, Q or K of any suit: 12 cards). The cop asks yes/no
-// questions and may decide you lied. He combines two clues:
-//   1. your face and timing, compared with a warm-up where we KNOW which answers were lies;
+// You secretly pick one of 12 fruits. The cop asks yes/no questions and may decide you
+// lied. He combines two clues:
+//   1. your face and timing, compared with a practice round where we KNOW which answers were lies;
 //   2. logic: an answer that contradicts what he already believes is suspicious.
 // No DOM in here, so it can be tested with plain Node.
 
@@ -10,57 +10,51 @@ import { BLEND_NAMES } from "./analysis.js";
 
 const IDX = Object.fromEntries(BLEND_NAMES.map((n, i) => [n, i]));
 
-// ---------------------------------------------------------------- the deck and the questions
-export const SUITS = ["♥", "♦", "♣", "♠"];
-export const RANKS = ["J", "Q", "K"];
-export const DECK = RANKS.flatMap((r) => SUITS.map((s) => ({ r, s, id: r + s })));
-export const isRed = (c) => c.s === "♥" || c.s === "♦";
+// ---------------------------------------------------------------- the fruit bowl and the questions
+// Every question must have ONE obvious answer for every fruit, or the cop can't tell what was
+// a lie (a fuzzy question once got an honest answer scored as a lie). So: colours as drawn,
+// plus one obvious feature. Each fruit has a unique set of answers.
+// (The list is called DECK for historical reasons: it used to be playing cards.)
+export const DECK = [
+  { id: "apple", name: "Apple", colour: "red" },
+  { id: "strawberry", name: "Strawberry", colour: "red", seeds: true },
+  { id: "cherries", name: "Cherries", colour: "red", pair: true },
+  { id: "banana", name: "Banana", colour: "yellow", long: true },
+  { id: "lemon", name: "Lemon", colour: "yellow", sour: true },
+  { id: "pineapple", name: "Pineapple", colour: "yellow", spiky: true },
+  { id: "pear", name: "Pear", colour: "green" },
+  { id: "watermelon", name: "Watermelon", colour: "green", stripes: true },
+  { id: "lime", name: "Lime", colour: "green", sour: true },
+  { id: "orange", name: "Orange", colour: "orange" },
+  { id: "peach", name: "Peach", colour: "orange", fuzzy: true },
+  { id: "grapes", name: "Grapes", colour: "purple" },
+];
 
+// Short, plain questions anyone can answer instantly: the colour, or one obvious thing.
 export const QUESTIONS = [
-  { id: "red", text: "Is it red?", test: (c) => isRed(c) },
-  { id: "black", text: "Is it black?", test: (c) => !isRed(c) },
-  { id: "hearts", text: "Is it a heart?", test: (c) => c.s === "♥" },
-  { id: "diamonds", text: "Is it a diamond?", test: (c) => c.s === "♦" },
-  { id: "clubs", text: "Is it a club?", test: (c) => c.s === "♣" },
-  { id: "spades", text: "Is it a spade?", test: (c) => c.s === "♠" },
-  { id: "king", text: "Is it a King?", test: (c) => c.r === "K" },
-  { id: "queen", text: "Is it a Queen?", test: (c) => c.r === "Q" },
-  { id: "jack", text: "Is it a Jack?", test: (c) => c.r === "J" },
-  { id: "man", text: "Is it a King or a Jack?", test: (c) => c.r !== "Q" },
+  { id: "red", text: "Is it red?", test: (f) => f.colour === "red" },
+  { id: "yellow", text: "Is it yellow?", test: (f) => f.colour === "yellow" },
+  { id: "green", text: "Is it green?", test: (f) => f.colour === "green" },
+  { id: "orangeColour", text: "Is it orange?", test: (f) => f.colour === "orange" },
+  { id: "purple", text: "Is it purple?", test: (f) => f.colour === "purple" },
+  { id: "sour", text: "Is it sour?", test: (f) => !!f.sour },
+  { id: "long", text: "Is it long?", test: (f) => !!f.long },
+  { id: "spiky", text: "Is it spiky?", test: (f) => !!f.spiky },
+  { id: "stripes", text: "Does it have stripes?", test: (f) => !!f.stripes },
+  { id: "fuzzy", text: "Is it fuzzy?", test: (f) => !!f.fuzzy },
+  { id: "pair", text: "Does it come in a pair?", test: (f) => !!f.pair },
+  { id: "seeds", text: "Are there seeds on the outside?", test: (f) => !!f.seeds },
 ];
 export const questionById = (id) => QUESTIONS.find((q) => q.id === id);
-
-// ---------------------------------------------------------------- warm-up plan
-// n questions about a card everyone can see. Half say TRUTH, half say LIE, and the
-// orders are spread across yes- and no-answers so "lie" never simply means "say no".
-export function calibrationPlan(card, n = 12, rand = Math.random) {
-  const shuffled = (a) => {
-    a = a.slice();
-    for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(rand() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; }
-    return a;
-  };
-  const half = (pool, count) => {
-    pool = shuffled(pool);
-    // Cycle through the pool; alternate the orders so each half is evenly split.
-    return Array.from({ length: count }, (_, i) => ({ q: pool[i % pool.length], order: i % 2 ? "lie" : "truth" }));
-  };
-  const yesCount = Math.ceil(n / 2);
-  const base = [
-    ...half(QUESTIONS.filter((q) => q.test(card)), yesCount),
-    ...half(QUESTIONS.filter((q) => !q.test(card)), n - yesCount),
-  ];
-  // Some questions repeat; reshuffle until none comes twice in a row (a few tries at most).
-  let items = shuffled(base);
-  for (let t = 0; t < 200 && items.some((x, i) => i && x.q.id === items[i - 1].q.id); t++) items = shuffled(base);
-  return items;
-}
 
 // ---------------------------------------------------------------- practice plan
 // The practice round in blocks: LIE on the next 3, TRUTH on the next 3, and so on (6 of each).
 // Alternating blocks keep it easy to follow while stopping drift over time (getting faster,
-// relaxing) from looking like a tell. Each lie block mixes yes- and no-answers, so lying
-// never simply means "say NO".
+// relaxing) from looking like a tell. Each block mixes yes- and no-answers, so lying never
+// simply means "say NO".
 export const PRACTICE_BLOCK = 3;
+// Practice uses a fruit with at least two "yes" questions, so it isn't the same question on repeat.
+export const PRACTICE_FRUITS = DECK.filter((f) => QUESTIONS.filter((q) => q.test(f)).length >= 2);
 export function practicePlan(card, blocks = 4, rand = Math.random) {
   const shuffled = (a) => {
     a = a.slice();
@@ -74,8 +68,8 @@ export function practicePlan(card, blocks = 4, rand = Math.random) {
   const items = [];
   for (let b = 0; b < blocks; b++) {
     const order = (b % 2 === 0) === startWithLie ? "lie" : "truth";
-    // 2 of one kind + 1 of the other, alternating which kind gets 2
-    const kinds = shuffled(b % 2 ? ["yes", "no", "no"] : ["yes", "yes", "no"]);
+    // One question whose true answer is YES and two whose answer is NO, in random order.
+    const kinds = shuffled(["yes", "no", "no"]);
     for (const k of kinds) {
       const q = k === "yes" ? yes[yi++ % yes.length] : no[ni++ % no.length];
       items.push({ q, order, block: b });
