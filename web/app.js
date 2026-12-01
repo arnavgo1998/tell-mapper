@@ -1082,6 +1082,8 @@ const roundAll = (f) => Object.fromEntries(Object.entries(f).map(([k, v]) => [k,
 // Baseline for "face change": your face just before this question, if we caught enough of it.
 const baseFor = (pre, fallback) => (pre && pre.length >= 10 ? baselineFrom(pre) : fallback);
 const WARMUP_QS = 12;
+const WARMUP_MAX = 18;       // extra practice questions if the mix is too one-sided
+const WARMUP_MIN_EACH = 4;   // lies and truths he needs to see before the real rounds
 const AFTER_TAP_MS = 600;   // keep watching your face briefly after you answer
 const RELIEF_MS = 1300;     // after "I believe you": watch for the relief smirk / blink rebound
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -1237,11 +1239,18 @@ async function startInterrogation() {
   // Practice round: the card is visible, so the cop knows which answers are lies. You lie
   // whenever YOU choose (no notes), so your practice lies look like your real ones.
   const raw = [], allFrames = [];
-  const plan = calibrationPlan(sample, WARMUP_QS);
+  // Normally 12 questions; it keeps going (up to WARMUP_MAX) until he has seen at least
+  // WARMUP_MIN_EACH lies AND truths, because he can't learn your tells from one side only.
+  const plan = calibrationPlan(sample, WARMUP_MAX);
   let lies = 0;
   for (let i = 0; i < plan.length; i++) {
     if (state.interro !== I) return; // quit
-    $("iq-tag").textContent = `Practice ${i + 1} of ${plan.length} · ${lies} ${lies === 1 ? "lie" : "lies"} so far`;
+    const truths = i - lies;
+    if (i >= WARMUP_QS && lies >= WARMUP_MIN_EACH && truths >= WARMUP_MIN_EACH) break;
+    if (i === WARMUP_QS) copSay(lies < WARMUP_MIN_EACH ? "A few more. I still haven't seen you lie enough." : "A few more. Tell me the truth this time, I need to see it.");
+    $("iq-tag").textContent = i < WARMUP_QS
+      ? `Practice ${i + 1} of ${WARMUP_QS} · ${lies} ${lies === 1 ? "lie" : "lies"}, ${truths} ${truths === 1 ? "truth" : "truths"}`
+      : `Practice: extra time · ${lies} ${lies === 1 ? "lie" : "lies"}, ${truths} ${truths === 1 ? "truth" : "truths"}`;
     const { q } = plan[i];
     const truth = q.test(sample);
     const r = await ask(q);
@@ -1253,9 +1262,9 @@ async function startInterrogation() {
     raw.push({ r, lie });
     glog("warmup-answer", { i: i + 1, q: q.id, ans: r.ans, lie, latencyMs: Math.round(r.latency), frames: r.frames.length, fps: fpsOf(r.frames), snaps: r.snaps.length });
     // Nudge towards a useful mix: he needs some lies AND some truths to learn from.
-    const asked = i + 1, left = plan.length - asked;
-    if (asked >= 4 && lies < Math.min(3, Math.ceil(asked / 3)) && left) copSay("Come on, lie to me a little. I need to see it.");
-    else if (asked >= 4 && asked - lies < Math.min(3, Math.ceil(asked / 3)) && left) copSay("Tell me the truth sometimes too. I need both.");
+    const asked = i + 1;
+    if (asked >= 4 && lies < Math.min(WARMUP_MIN_EACH, Math.ceil(asked / 3))) copSay("Come on, lie to me a little. I need to see it.");
+    else if (asked >= 4 && asked - lies < Math.min(WARMUP_MIN_EACH, Math.ceil(asked / 3))) copSay("Tell me the truth sometimes too. I need both.");
     else copSay(pick(lie ? COP_WARMUP_LIE : COP_WARMUP_TRUE));
   }
   raw[raw.length - 1].post = await watchFace(RELIEF_MS);
