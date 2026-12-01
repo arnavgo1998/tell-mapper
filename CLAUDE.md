@@ -1,0 +1,62 @@
+# Tell Mapper: build guide for Claude on the Mac
+
+The owner is not a developer. They know maths and tech concepts and prefer plain explanations with analogies. Do the technical work yourself. Ask them only for things that need their hands or their Apple account (clicking in Xcode, plugging in the phone, trusting the developer on the iPhone).
+
+## What this is
+
+- `web/` is the game: a static site, plain HTML/CSS/JS, no build step.
+- `ios/TellMapper/` is a small SwiftUI app. It runs ARKit face tracking on the **TrueDepth (Face ID) sensor** and shows the game in a `WKWebView`.
+  - `FaceTracker.swift`: an `ARSession` with `ARFaceTrackingConfiguration`. Each frame becomes JSON `{t, tracked, b:[51 blendshapes], m:[16 floats]}`. `m` is the face pose relative to the camera, column-major, translation in cm.
+  - `WebContainer.swift`: the web view. Frames are pushed with `evaluateJavaScript("TellMapperNative.frame(...)")`. The page talks back through `window.webkit.messageHandlers.tellmapper.postMessage({cmd})` with `cmd` = `start`, `stop`, `haptic` or `share`.
+  - `BundleSchemeHandler.swift`: serves the bundled `web/` folder at `tellmapper://app/`. Needed because WebKit won't load ES modules from `file://`.
+  - `Config.swift`: `remoteURL = nil` uses the bundled copy. Set it to the Vercel URL to load the live site instead.
+- The order of the blendshapes in `FaceTracker.order` must match `BLEND_NAMES` in `web/analysis.js`.
+
+## Build and run on the owner's iPhone
+
+1. Install the tools if they're missing: Xcode from the App Store (open it once to accept the licence), then XcodeGen:
+   ```bash
+   brew install xcodegen
+   ```
+2. Generate the Xcode project from the repo root:
+   ```bash
+   xcodegen generate
+   ```
+   This creates `TellMapper.xcodeproj`. It is git-ignored, so regenerate it after changing `project.yml` or adding files.
+3. In `project.yml`, change `PRODUCT_BUNDLE_IDENTIFIER` to something unique, such as `com.<name>.tellmapper`. Free Apple accounts need a unique ID. Then regenerate.
+4. Open the project:
+   ```bash
+   open TellMapper.xcodeproj
+   ```
+   Have the owner:
+   - Go to Xcode ▸ Settings ▸ Accounts and add their Apple ID (a free account is fine).
+   - In the TellMapper target ▸ Signing & Capabilities, tick "Automatically manage signing" and pick their Team.
+   - Plug in the iPhone, unlock it, and tap "Trust This Computer".
+   - On the iPhone: Settings ▸ Privacy & Security ▸ **Developer Mode** ▸ On (the phone restarts).
+5. Choose the iPhone as the run destination and press Run (⌘R). From the command line you can also use `xcodebuild -scheme TellMapper -destination 'platform=iOS,name=<phone name>' -allowProvisioningUpdates`.
+6. The first launch may fail with "Untrusted Developer". On the iPhone: Settings ▸ General ▸ VPN & Device Management ▸ their Apple ID ▸ Trust.
+7. With a free account the app expires after 7 days. Re-run from Xcode to reinstall.
+
+The simulator can't do face tracking. Test on a real iPhone X or newer, not an SE.
+
+## Debugging
+
+- Safari on the Mac ▸ Develop ▸ (iPhone) ▸ Tell Mapper inspects the web view. `isInspectable` is enabled. `window.TellMapper.state` holds the live session.
+- If Snoop's pupil follows the head the wrong way, flip `GAZE_FLIP` in `web/app.js`.
+- To check the website without the phone:
+  ```bash
+  cd web && python3 -m http.server 8000
+  ```
+  Then open http://localhost:8000. It uses the camera fallback, and "Show me a busted demo player" works with no camera at all.
+- To run the statistics tests:
+  ```bash
+  node tests/analysis.test.mjs
+  ```
+
+## Things to verify on the first device run (not testable in the cloud)
+
+- [ ] The app builds cleanly. The Swift was written without a compiler, so fix any small errors.
+- [ ] The camera permission prompt appears and face tracking starts. The sensor-face sketch on the setup screen should move with your face.
+- [ ] The bundled page loads through `tellmapper://` (Google Fonts load from the internet; the system font is the fallback).
+- [ ] The 60 fps video format is chosen. If the tracker struggles, remove the `videoFormat` block in `FaceTracker.swift`.
+- [ ] Export the evidence opens the iOS share sheet.

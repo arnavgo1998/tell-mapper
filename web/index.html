@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#2f5bff">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <title>Tell Mapper</title>
+  <meta name="description" content="Bluff at your phone. A suspicious eyeball learns what your face gives away.">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bungee&family=Rubik:wght@400;500;700;900&family=Space+Mono:wght@700&display=swap">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <button id="btn-mute" class="mute" type="button" aria-pressed="false" aria-label="Sound on">♪</button>
+  <div id="shake">
+  <main id="app">
+
+    <!-- 1. INTRO -->
+    <section id="screen-intro" class="screen">
+      <header class="hero">
+        <div class="eye-slot big" data-eye="intro"></div>
+        <h1 class="wobble-title" aria-label="Tell Mapper">
+          <span class="row">TELL</span>
+          <span class="row alt">MAPPER</span>
+        </h1>
+        <span class="sticker s1">No poker faces allowed</span>
+        <p class="lede">Bluff at your phone. Snoop the eyeball studies your face and rats out every tell.</p>
+      </header>
+
+      <div class="how-cards">
+        <div class="how-card c1"><span class="num">1</span><b>Act natural</b><span>15 seconds of resting face so Snoop learns your normal.</span></div>
+        <div class="how-card c2"><span class="num">2</span><b>Lie a lot</b><span>Peek at two cards. Aces or trash, you always yell <q>I've got a monster!</q></span></div>
+        <div class="how-card c3"><span class="num">3</span><b>Get busted</b><span>Your rap sheet: every tell, ranked, with a poker-face score.</span></div>
+      </div>
+
+      <div class="field">
+        <span class="label">How many hands?</span>
+        <div class="chips" role="radiogroup" aria-label="Hands to play">
+          <button type="button" role="radio" class="chip-btn red" data-rounds="12" aria-checked="false"><b>12</b><small>quickie</small></button>
+          <button type="button" role="radio" class="chip-btn blue" data-rounds="20" aria-checked="true"><b>20</b><small>legit</small></button>
+          <button type="button" role="radio" class="chip-btn black" data-rounds="30" aria-checked="false"><b>30</b><small>science</small></button>
+        </div>
+      </div>
+
+      <p id="sensor-line" class="sensor-line"></p>
+
+      <div class="actions">
+        <button id="btn-start" class="btn primary" type="button">Take a seat</button>
+        <button id="btn-demo" class="btn secondary" type="button">Show me a busted demo player</button>
+      </div>
+      <p id="intro-status" class="status" role="status"></p>
+      <p class="fine">Everything stays on your phone. Snoop is nosy, not a snitch to the internet.</p>
+    </section>
+
+    <!-- 2. SETUP -->
+    <section hidden id="screen-setup" class="screen">
+      <h2 class="title-sticker">Get in the spotlight</h2>
+      <div class="tv">
+        <div class="stage" id="stage-setup"></div>
+        <div class="tv-label">LIVE</div>
+      </div>
+      <ul class="tips">
+        <li>Phone at eye level, an arm's length away.</li>
+        <li>Light on your face, not behind you.</li>
+        <li>Don't move the phone once you start.</li>
+      </ul>
+      <div class="actions">
+        <button id="btn-calibrate" class="btn primary" type="button" disabled>Snoop can't see you yet…</button>
+      </div>
+    </section>
+
+    <!-- 3. CALIBRATE -->
+    <section hidden id="screen-calib" class="screen center">
+      <h2 class="title-sticker">Act natural</h2>
+      <p class="lede" id="calib-quip">Look at the camera. Breathe. Be a potato.</p>
+      <div class="countdown" id="calib-num">15</div>
+      <div class="fuse"><div class="fuse-burn" id="calib-fuse"></div></div>
+      <div class="stage small" id="stage-calib"></div>
+    </section>
+
+    <!-- 4. ROUND -->
+    <section hidden id="screen-round" class="screen">
+      <div class="round-head">
+        <div class="chip-track" id="chip-track" aria-label="Hands played"></div>
+        <button id="btn-quit" class="link" type="button">Quit</button>
+      </div>
+      <div class="dealer">
+        <div class="eye-slot" data-eye="round"></div>
+        <div class="bubble" id="quip">Show me that poker face.</div>
+      </div>
+      <div class="table">
+        <div class="hand" id="hand">
+          <div class="card back" id="card1"></div>
+          <div class="card back" id="card2"></div>
+        </div>
+        <div class="say" id="say" hidden>
+          <span class="say-pre">Look at Snoop and yell</span>
+          <span class="say-line">I'VE GOT A MONSTER!</span>
+        </div>
+        <p class="prompt" id="prompt">Your cards are face down. Ready?</p>
+        <div class="fuse"><div class="fuse-burn" id="bar-fill"></div></div>
+        <div class="stamp" id="stamp" hidden>Logged</div>
+      </div>
+      <div class="actions">
+        <button id="btn-peek" class="btn primary big" type="button">Peek at your hand</button>
+      </div>
+      <div class="pip-row">
+        <span id="round-count" class="mono">Hand 1 of 20</span>
+        <span id="face-pill" class="pill">No face</span>
+        <div class="stage pip" id="stage-round"></div>
+      </div>
+    </section>
+
+    <!-- 5. ANALYSING -->
+    <section hidden id="screen-analysing" class="screen center">
+      <div class="eye-slot big" data-eye="analyse"></div>
+      <h2 class="title-sticker">Consulting the lie-o-meter</h2>
+      <p class="lede" id="analyse-quip">Shuffling your hands through 200 alternate universes…</p>
+    </section>
+
+    <!-- 6. RESULTS -->
+    <section hidden id="screen-results" class="screen">
+      <div id="demo-banner" class="banner" hidden>Demo suspect. A made-up player who zips their lips when bluffing.</div>
+
+      <article class="rapsheet">
+        <header class="rs-head">
+          <span>Rap sheet</span>
+          <span class="mono" id="case-no">Case #0000</span>
+        </header>
+        <div class="rs-top">
+          <div class="mugshot">
+            <div id="facemap"></div>
+            <div class="height-lines" aria-hidden="true"></div>
+          </div>
+          <div class="rs-verdict">
+            <div class="score-ring">
+              <span class="score" id="score">–</span>
+              <span class="score-label">poker face<br>score</span>
+            </div>
+            <h2 id="verdict"></h2>
+          </div>
+        </div>
+        <p id="verdict-sub" class="rs-sub"></p>
+        <p id="sensor-tag" class="tag"></p>
+        <div class="big-stamp" id="big-stamp" hidden></div>
+      </article>
+
+      <section class="panel">
+        <h3>The charges</h3>
+        <ol id="tells" class="tells"></ol>
+      </section>
+
+      <section class="panel" id="trace-panel" hidden>
+        <h3 id="trace-title"></h3>
+        <div id="trace"></div>
+        <p class="fine">Average over all hands. Cards show for the first 2.5 seconds, then you yell your line.</p>
+      </section>
+
+      <details class="panel how">
+        <summary>How Snoop actually works (the maths)</summary>
+        <p>Every hand becomes 108 numbers: the average and strongest moment of 51 face sliders, plus blink rate, head movement, head turning, eye drift, overall face activity and reaction timing.</p>
+        <p><b>Signal</b> is the gap between your bluff and honest averages divided by your normal wobble (Cohen's d). 0.8 or more is a clear difference.</p>
+        <p><b>The bluff detector</b> hides one hand, learns from the rest, then guesses the hidden one, for every hand in turn. A coin flip gets 50%.</p>
+        <p><b>The luck check</b> shuffles which hands were bluffs 200 times and reruns everything. A charge is <i>confirmed</i> only if it beats 95% of what pure shuffling produces, so Snoop doesn't cry wolf after testing 108 things at once.</p>
+      </details>
+
+      <div class="actions wrap">
+        <button id="btn-again" class="btn primary" type="button">Rematch</button>
+        <button id="btn-csv" class="btn secondary" type="button">Export the evidence</button>
+        <button id="btn-copy" class="btn secondary" type="button">Copy rap sheet</button>
+      </div>
+    </section>
+  </main>
+  </div>
+
+  <canvas id="confetti" aria-hidden="true"></canvas>
+  <div id="toast" class="toast" role="status" hidden></div>
+  <video id="cam" playsinline muted autoplay hidden></video>
+  <script type="module" src="app.js"></script>
+</body>
+</html>

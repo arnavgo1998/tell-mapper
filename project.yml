@@ -1,0 +1,35 @@
+# Xcode project definition. Generate the .xcodeproj with:  xcodegen generate
+name: TellMapper
+options:
+  bundleIdPrefix: com.tellmapper
+  deploymentTarget:
+    iOS: "16.0"
+  createIntermediateGroups: true
+targets:
+  TellMapper:
+    type: application
+    platform: iOS
+    sources:
+      - path: ios/TellMapper
+      - path: web            # the website, bundled into the app as a folder
+        type: folder
+        buildPhase: resources
+    info:
+      path: ios/TellMapper/Info.plist
+      properties:
+        CFBundleDisplayName: Tell Mapper
+        NSCameraUsageDescription: Tell Mapper reads your face with the Face ID sensor to find your poker tells. Nothing leaves your phone.
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        UIStatusBarStyle: UIStatusBarStyleLightContent
+        UIViewControllerBasedStatusBarAppearance: false
+        ITSAppUsesNonExemptEncryption: false
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.tellmapper.app   # change to something unique, e.g. com.<yourname>.tellmapper
+        MARKETING_VERSION: "1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        TARGETED_DEVICE_FAMILY: "1"
+        SWIFT_VERSION: "5.0"
+        CODE_SIGN_STYLE: Automatic
+        DEVELOPMENT_TEAM: ""   # set your Apple team ID here, or pick the team in Xcode ▸ Signing & Capabilities

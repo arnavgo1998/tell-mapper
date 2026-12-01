@@ -1,0 +1,9 @@
+.DS_Store
+*.xcodeproj/
+!*.xcodeproj/project.xcworkspace/
+xcuserdata/
+DerivedData/
+build/
+ios/TellMapper/Info.plist
+.vercel
+node_modules/

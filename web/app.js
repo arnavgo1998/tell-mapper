@@ -1,0 +1,929 @@
+// Tell Mapper — game flow, face tracking, the Snoop mascot, sound and results.
+//
+// Two ways to read a face:
+//   1. Inside the iPhone app (ios/): the Face ID TrueDepth sensor via Apple ARKit.
+//      The app pushes frames into window.TellMapperNative.frame(...).
+//   2. In any normal browser: the front camera + Google MediaPipe (fallback).
+// Both produce the same 51 ARKit-named sliders, so the analysis is identical.
+
+import {
+  BLEND_NAMES, analyse, baselineFrom, roundFeatures, poseFromMatrix,
+  demoSession, traces, framesToCSV, describeBlend,
+} from "./analysis.js";
+
+const MP_VERSION = "0.10.14";
+const MP_BASE = `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${MP_VERSION}`;
+const CALIB_MS = 15000;
+const PEEK_MS = 2500;   // cards visible
+const SAY_MS = 3000;    // yell the line
+const WINDOW_MS = PEEK_MS + SAY_MS;
+const GAZE_FLIP = 1;    // set to -1 if Snoop's pupil follows your head the wrong way
+
+const STRONG = [["A", "♠", "A", "♥"], ["K", "♦", "K", "♣"], ["Q", "♥", "Q", "♠"], ["A", "♥", "K", "♥"], ["A", "♣", "K", "♣"], ["J", "♠", "J", "♦"]];
+const WEAK = [["7", "♣", "2", "♦"], ["8", "♠", "3", "♥"], ["9", "♦", "2", "♣"], ["6", "♥", "2", "♠"], ["7", "♠", "3", "♦"], ["J", "♦", "3", "♣"], ["10", "♣", "4", "♥"]];
+
+// Same lines whatever the cards, so Snoop's chatter can't leak the answer into your face differently.
+const ROUND_QUIPS = [
+  "Show me that poker face.", "I can smell fear. Or soup.", "Your eyebrows are talking.",
+  "Big hand? Tiny hand? Hmm.", "The eye sees all.", "Easy, champ.", "Hmmmmmmm.",
+  "I've seen better poker faces on a potato.", "Steady… steady…", "Is that sweat?",
+  "Go on. Lie to me.", "Don't blink. Or do. I'm watching.",
+];
+const AFTER_QUIPS = ["Noted.", "Filed under suspicious.", "Mm-hm. Sure.", "Interesting…", "Snoop saw that.", "Logged it."];
+const CALIB_QUIPS = [
+  "Look at the camera. Breathe. Be a potato.", "Think about beige.", "You are a calm lake.",
+  "Resting face. Not resting-villain face.", "Almost there. Stay boring.",
+];
+const ANALYSE_QUIPS = [
+  "Shuffling your hands through 200 alternate universes…", "Interrogating your eyebrows…",
+  "Cross-examining your lips…", "Checking it isn't just luck…",
+];
+
+const $ = (id) => document.getElementById(id);
+const pick = (arr) => arr[Math.floor(Math.random() * arr.length)];
+const nativeBridge = window.webkit?.messageHandlers?.tellmapper || null;
+const nativeInfo = window.TELLMAPPER_NATIVE || null;
+const IS_NATIVE = !!nativeBridge;
+
+// ---------------------------------------------------------------- state
+const state = {
+  rounds: 20,
+  tracker: null,
+  onFace: null,          // per-frame listener for the current screen
+  faceSeenAt: 0,
+  lastPose: null,
+  session: null,
+  lastResult: null,
+};
+
+// ---------------------------------------------------------------- screens
+const SCREENS = ["intro", "setup", "calib", "round", "analysing", "results"];
+function show(name) {
+  for (const s of SCREENS) $("screen-" + s).hidden = s !== name;
+  window.scrollTo(0, 0);
+}
+
+let toastTimer;
+function toast(msg) {
+  const t = $("toast");
+  t.textContent = msg;
+  t.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => (t.hidden = true), 3200);
+}
+
+function shake() {
+  const el = $("shake");
+  el.classList.remove("shaking");
+  void el.offsetWidth;
+  el.classList.add("shaking");
+}
+
+function haptic() { if (IS_NATIVE) nativeBridge.postMessage({ cmd: "haptic" }); }
+
+// ---------------------------------------------------------------- sound (synthesised, no files)
+const Sfx = (() => {
+  let ctx = null;
+  let muted = false;
+  try { muted = localStorage.getItem("tm-muted") === "1"; } catch { /* private mode */ }
+
+  function ensure() {
+    if (!ctx) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (AC) ctx = new AC();
+    }
+    if (ctx?.state === "suspended") ctx.resume();
+  }
+  function tone(freq, dur, { type = "square", vol = 0.06, slide = null, delay = 0 } = {}) {
+    if (!ctx || muted) return;
+    const t = ctx.currentTime + delay;
+    const o = ctx.createOscillator(), g = ctx.createGain();
+    o.type = type;
+    o.frequency.setValueAtTime(freq, t);
+    if (slide) o.frequency.exponentialRampToValueAtTime(slide, t + dur);
+    g.gain.setValueAtTime(vol, t);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    o.connect(g).connect(ctx.destination);
+    o.start(t);
+    o.stop(t + dur + 0.02);
+  }
+  function noise(dur, { vol = 0.12, freq = 1800, delay = 0 } = {}) {
+    if (!ctx || muted) return;
+    const t = ctx.currentTime + delay;
+    const buf = ctx.createBuffer(1, Math.ceil(ctx.sampleRate * dur), ctx.sampleRate);
+    const d = buf.getChannelData(0);
+    for (let i = 0; i < d.length; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / d.length);
+    const src = ctx.createBufferSource(), f = ctx.createBiquadFilter(), g = ctx.createGain();
+    src.buffer = buf;
+    f.type = "bandpass";
+    f.frequency.value = freq;
+    g.gain.value = vol;
+    src.connect(f).connect(g).connect(ctx.destination);
+    src.start(t);
+  }
+  const sounds = {
+    click: () => tone(660, 0.06, { type: "triangle", vol: 0.08 }),
+    swish: () => { noise(0.18, { freq: 2400 }); noise(0.18, { freq: 2000, delay: 0.09 }); },
+    slam: () => { tone(140, 0.18, { type: "sine", vol: 0.25, slide: 60 }); noise(0.08, { freq: 600, vol: 0.2 }); },
+    blip: () => { tone(520, 0.08); tone(780, 0.1, { delay: 0.08 }); },
+    stamp: () => { tone(90, 0.22, { type: "sine", vol: 0.3, slide: 45 }); noise(0.1, { freq: 400, vol: 0.25 }); },
+    tick: () => tone(1200, 0.03, { type: "square", vol: 0.03 }),
+    buzzer: () => { tone(150, 0.35, { type: "sawtooth", vol: 0.08 }); tone(155, 0.35, { type: "sawtooth", vol: 0.08 }); },
+    busted: () => { [0, 0.18, 0.36].forEach((d) => tone(880, 0.14, { type: "square", vol: 0.07, slide: 440, delay: d })); },
+    fanfare: () => { [523, 659, 784, 1047].forEach((f, i) => tone(f, 0.22, { type: "triangle", vol: 0.09, delay: i * 0.11 })); },
+  };
+  return {
+    ensure,
+    play(name) { try { sounds[name]?.(); } catch { /* audio is optional */ } },
+    get muted() { return muted; },
+    toggle() {
+      muted = !muted;
+      try { localStorage.setItem("tm-muted", muted ? "1" : "0"); } catch { /* ignore */ }
+      return muted;
+    },
+  };
+})();
+
+function initMute() {
+  const b = $("btn-mute");
+  const paint = () => {
+    b.setAttribute("aria-pressed", String(Sfx.muted));
+    b.setAttribute("aria-label", Sfx.muted ? "Sound off" : "Sound on");
+  };
+  paint();
+  b.addEventListener("click", () => { Sfx.ensure(); Sfx.toggle(); paint(); Sfx.play("click"); });
+  // Any tap unlocks audio (browsers only allow sound after a gesture).
+  document.addEventListener("pointerdown", () => Sfx.ensure(), { once: true });
+}
+
+// ---------------------------------------------------------------- Snoop, the eyeball mascot
+const MOODS = {
+  normal: { top: 16, bot: 0, brow: 0 },
+  wide: { top: 0, bot: 0, brow: -8 },
+  squint: { top: 40, bot: 26, brow: 10 },
+  sus: { top: 30, bot: 12, brow: 6 },
+};
+const eyes = [];
+function makeEye(slot) {
+  slot.innerHTML = `
+    <svg viewBox="0 0 120 120" aria-hidden="true">
+      <defs><clipPath id="clip-${slot.dataset.eye}"><circle cx="60" cy="62" r="46"/></clipPath></defs>
+      <g class="bob">
+        <path class="brow" d="M22 14 Q60 0 98 14" fill="none" stroke="#151018" stroke-width="8" stroke-linecap="round"/>
+        <circle cx="60" cy="62" r="46" fill="#fff8e7"/>
+        <g clip-path="url(#clip-${slot.dataset.eye})">
+          <path d="M18 52 q8 3 13 -2 M20 84 q8 -5 15 0 M102 46 q-8 4 -13 -1 M100 82 q-7 -5 -13 2" stroke="#ff4b3e" stroke-width="2.2" fill="none" stroke-linecap="round"/>
+          <g class="iris"><circle r="21" fill="#2f5bff" stroke="#151018" stroke-width="4"/><circle r="9" fill="#151018"/><circle cx="-6" cy="-7" r="4" fill="#fff"/></g>
+          <rect class="lid-top" x="0" y="0" width="120" height="16" fill="#ff8bd8" stroke="#151018" stroke-width="4"/>
+          <rect class="lid-bot" x="0" y="120" width="120" height="0" fill="#ff8bd8" stroke="#151018" stroke-width="4"/>
+        </g>
+        <circle cx="60" cy="62" r="46" fill="none" stroke="#151018" stroke-width="5"/>
+      </g>
+    </svg>`;
+  const e = {
+    slot,
+    iris: slot.querySelector(".iris"),
+    top: slot.querySelector(".lid-top"),
+    bot: slot.querySelector(".lid-bot"),
+    brow: slot.querySelector(".brow"),
+    x: 0, y: 0, lt: 16, lb: 0, br: 0,
+    mood: "normal",
+    blinkUntil: 0,
+    nextBlink: performance.now() + 1500 + Math.random() * 2500,
+    wander: { x: 0, y: 0, at: 0 },
+  };
+  eyes.push(e);
+  return e;
+}
+function setMood(mood) { for (const e of eyes) e.mood = mood; }
+
+function eyeLoop(now) {
+  requestAnimationFrame(eyeLoop);
+  const pose = state.lastPose;
+  const fresh = pose && now - state.faceSeenAt < 500;
+  for (const e of eyes) {
+    if (!e.slot.offsetParent) continue; // not on screen
+    let tx, ty;
+    if (fresh) {
+      tx = Math.max(-1, Math.min(1, (GAZE_FLIP * pose[3]) / 20)) * 13;
+      ty = Math.max(-1, Math.min(1, -pose[4] / 15)) * 10;
+    } else {
+      if (now > e.wander.at) e.wander = { x: (Math.random() * 2 - 1) * 14, y: (Math.random() * 2 - 1) * 9, at: now + 700 + Math.random() * 1600 };
+      tx = e.wander.x; ty = e.wander.y;
+    }
+    e.x += (tx - e.x) * 0.2;
+    e.y += (ty - e.y) * 0.2;
+    if (now > e.nextBlink) { e.blinkUntil = now + 130; e.nextBlink = now + 1800 + Math.random() * 3500; }
+    const m = MOODS[e.mood] || MOODS.normal;
+    const blinking = now < e.blinkUntil;
+    const lt = blinking ? 70 : m.top, lb = blinking ? 50 : m.bot;
+    e.lt += (lt - e.lt) * 0.35;
+    e.lb += (lb - e.lb) * 0.35;
+    e.br += (m.brow - e.br) * 0.2;
+    e.iris.setAttribute("transform", `translate(${(60 + e.x).toFixed(1)} ${(62 + e.y).toFixed(1)})`);
+    e.top.setAttribute("height", (16 + e.lt).toFixed(1));
+    e.top.setAttribute("y", "0");
+    e.bot.setAttribute("y", (108 - e.lb).toFixed(1));
+    e.bot.setAttribute("height", (e.lb + 20).toFixed(1));
+    e.brow.setAttribute("d", `M22 ${(14 + e.br).toFixed(1)} Q60 ${(0 + e.br * 0.2).toFixed(1)} 98 ${(14 - e.br * 0.6).toFixed(1)}`);
+  }
+}
+
+// ---------------------------------------------------------------- confetti
+function confetti() {
+  const cv = $("confetti");
+  const ctx = cv.getContext("2d");
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  cv.width = innerWidth * dpr;
+  cv.height = innerHeight * dpr;
+  ctx.scale(dpr, dpr);
+  const colors = ["#ffe14d", "#ff4b3e", "#3ee6a8", "#ff8bd8", "#fff8e7", "#151018"];
+  const bits = Array.from({ length: 170 }, () => ({
+    x: innerWidth / 2 + (Math.random() - 0.5) * 80, y: innerHeight * 0.35,
+    vx: (Math.random() - 0.5) * 14, vy: -Math.random() * 14 - 4,
+    r: Math.random() * Math.PI, vr: (Math.random() - 0.5) * 0.4,
+    w: 6 + Math.random() * 8, h: 4 + Math.random() * 6, c: pick(colors),
+  }));
+  const end = performance.now() + 3200;
+  (function frame(now) {
+    ctx.clearRect(0, 0, innerWidth, innerHeight);
+    for (const b of bits) {
+      b.vy += 0.35; b.vx *= 0.99; b.x += b.vx; b.y += b.vy; b.r += b.vr;
+      ctx.save(); ctx.translate(b.x, b.y); ctx.rotate(b.r);
+      ctx.fillStyle = b.c; ctx.fillRect(-b.w / 2, -b.h / 2, b.w, b.h);
+      ctx.restore();
+    }
+    if (now < end) requestAnimationFrame(frame);
+    else ctx.clearRect(0, 0, innerWidth, innerHeight);
+  })(performance.now());
+}
+
+// ---------------------------------------------------------------- trackers
+// A tracker calls onFrame({t, b:[51], pose:[6]}) or onFrame(null) when no face.
+
+function createNativeTracker() {
+  let cb = null;
+  window.TellMapperNative = {
+    frame(f) {
+      if (!cb) return;
+      if (!f || !f.tracked) return cb(null);
+      cb({ t: f.t, b: f.b, pose: f.m ? poseFromMatrix(f.m) : null });
+    },
+    error(msg) { toast(msg); $("intro-status").textContent = msg; },
+  };
+  return {
+    name: "Face ID sensor (TrueDepth)",
+    usesVideo: false,
+    async start(onFrame) {
+      if (nativeInfo && nativeInfo.supported === false) throw new Error("This iPhone has no Face ID sensor.");
+      cb = onFrame;
+      nativeBridge.postMessage({ cmd: "start" });
+    },
+    stop() { cb = null; nativeBridge.postMessage({ cmd: "stop" }); },
+  };
+}
+
+function createCameraTracker() {
+  const video = $("cam");
+  let landmarker = null, stream = null, raf = 0, cb = null;
+  return {
+    name: "Front camera (MediaPipe)",
+    usesVideo: true,
+    video,
+    async start(onFrame, progress) {
+      if (!navigator.mediaDevices?.getUserMedia) throw new Error("This browser can't open the camera. Try Safari or Chrome.");
+      progress("Asking for the camera…");
+      stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: "user", width: { ideal: 640 }, height: { ideal: 480 } }, audio: false,
+      });
+      video.srcObject = stream;
+      await video.play().catch(() => {});
+      progress("Loading Snoop's brain (4 MB)…");
+      const { FaceLandmarker, FilesetResolver } = await import(`${MP_BASE}/vision_bundle.mjs`);
+      const fileset = await FilesetResolver.forVisionTasks(`${MP_BASE}/wasm`);
+      for (const delegate of ["GPU", "CPU"]) {
+        try {
+          landmarker = await FaceLandmarker.createFromOptions(fileset, {
+            baseOptions: { modelAssetPath: "models/face_landmarker.task", delegate },
+            runningMode: "VIDEO", numFaces: 1,
+            outputFaceBlendshapes: true, outputFacialTransformationMatrixes: true,
+          });
+          break;
+        } catch (e) { if (delegate === "CPU") throw e; }
+      }
+      cb = onFrame;
+      let lastTime = -1;
+      const tick = () => {
+        raf = requestAnimationFrame(tick);
+        if (video.readyState < 2 || video.currentTime === lastTime) return;
+        lastTime = video.currentTime;
+        const now = performance.now();
+        const r = landmarker.detectForVideo(video, now);
+        if (!r.faceBlendshapes?.length) return cb?.(null);
+        const scores = {};
+        for (const c of r.faceBlendshapes[0].categories) scores[c.categoryName] = c.score;
+        const m = r.facialTransformationMatrixes?.[0]?.data;
+        cb?.({ t: now, b: BLEND_NAMES.map((n) => scores[n] ?? 0), pose: m ? poseFromMatrix(m) : null });
+      };
+      tick();
+    },
+    stop() {
+      cancelAnimationFrame(raf);
+      cb = null;
+      stream?.getTracks().forEach((t) => t.stop());
+      stream = null;
+    },
+  };
+}
+
+function handleFrame(f) {
+  if (f) { state.faceSeenAt = performance.now(); if (f.pose) state.lastPose = f.pose; }
+  state.onFace?.(f);
+  updateSketch(f);
+}
+const faceLocked = () => performance.now() - state.faceSeenAt < 400;
+
+// ---------------------------------------------------------------- stage (preview)
+// Camera mode shows the mirrored video. Sensor mode draws a live face sketch,
+// because ARKit owns the camera.
+const BI = Object.fromEntries(BLEND_NAMES.map((n, i) => [n, i]));
+function mountStage(id) {
+  const stage = $(id);
+  stage.replaceChildren();
+  const tr = state.tracker;
+  if (tr.usesVideo) {
+    tr.video.hidden = false;
+    stage.appendChild(tr.video);
+    tr.video.play().catch(() => {});
+  } else {
+    stage.insertAdjacentHTML("beforeend", `
+      <svg class="sensor-face" viewBox="0 0 100 120" aria-hidden="true">
+        <ellipse cx="50" cy="60" rx="40" ry="52" fill="none" stroke="currentColor" stroke-width="3"/>
+        <path class="sk-bl" d="M22 42 Q32 36 42 42" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round"/>
+        <path class="sk-br" d="M58 42 Q68 36 78 42" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round"/>
+        <ellipse class="sk-el" cx="33" cy="52" rx="6" ry="4" fill="currentColor"/>
+        <ellipse class="sk-er" cx="67" cy="52" rx="6" ry="4" fill="currentColor"/>
+        <path d="M50 58 L46 74 L52 74" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/>
+        <ellipse class="sk-m" cx="50" cy="90" rx="14" ry="2" fill="none" stroke="currentColor" stroke-width="3.5"/>
+      </svg>`);
+  }
+  const pill = document.createElement("span");
+  pill.className = "face-status";
+  pill.textContent = "Looking…";
+  stage.appendChild(pill);
+}
+let sketchT = 0;
+function updateSketch(f) {
+  const now = performance.now();
+  if (now - sketchT < 33) return;
+  sketchT = now;
+  const locked = !!f;
+  document.querySelectorAll(".stage").forEach((s) => {
+    s.classList.toggle("locked", locked);
+    const p = s.querySelector(".face-status");
+    if (p) p.textContent = locked ? "Face locked" : "Where'd you go?";
+  });
+  const pill = $("face-pill");
+  pill.textContent = locked ? "Face locked" : "No face";
+  pill.className = "pill" + (locked ? " on" : "");
+  if (!f || state.tracker?.usesVideo) return;
+  const b = f.b;
+  document.querySelectorAll(".sensor-face").forEach((svg) => {
+    // ARKit "Left" = your left, which appears on the right of a mirror-view sketch.
+    svg.querySelector(".sk-er").setAttribute("ry", (4 * (1 - b[BI.eyeBlinkLeft]) + 0.4).toFixed(2));
+    svg.querySelector(".sk-el").setAttribute("ry", (4 * (1 - b[BI.eyeBlinkRight]) + 0.4).toFixed(2));
+    const m = svg.querySelector(".sk-m");
+    m.setAttribute("ry", (2 + 16 * b[BI.jawOpen]).toFixed(2));
+    m.setAttribute("rx", (14 + 8 * (b[BI.mouthSmileLeft] + b[BI.mouthSmileRight]) / 2 - 6 * b[BI.mouthPucker]).toFixed(2));
+    const up = 10 * b[BI.browInnerUp];
+    svg.querySelector(".sk-bl").setAttribute("d", `M22 ${42 - 8 * b[BI.browOuterUpRight]} Q32 ${36 - up + 6 * b[BI.browDownRight]} 42 ${42 - up + 4 * b[BI.browDownRight]}`);
+    svg.querySelector(".sk-br").setAttribute("d", `M58 ${42 - up + 4 * b[BI.browDownLeft]} Q68 ${36 - up + 6 * b[BI.browDownLeft]} 78 ${42 - 8 * b[BI.browOuterUpLeft]}`);
+  });
+}
+
+// ---------------------------------------------------------------- intro
+function initIntro() {
+  document.querySelectorAll(".chip-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll(".chip-btn").forEach((b) => b.setAttribute("aria-checked", String(b === btn)));
+      state.rounds = Number(btn.dataset.rounds);
+      Sfx.play("click");
+    });
+  });
+  const line = $("sensor-line");
+  if (IS_NATIVE) {
+    line.textContent = "Face ID sensor engaged. Real depth, 60 frames a second.";
+    line.classList.add("native");
+  } else {
+    line.textContent = "Camera mode. Open the Tell Mapper iPhone app for full Face ID sensor power.";
+  }
+  $("btn-start").addEventListener("click", startSession);
+  $("btn-demo").addEventListener("click", () => {
+    Sfx.play("click");
+    const s = demoSession(20);
+    s.sensor = "Demo data";
+    runAnalysis(s);
+  });
+}
+
+async function startSession() {
+  Sfx.play("click");
+  const status = $("intro-status");
+  const btn = $("btn-start");
+  btn.disabled = true;
+  try {
+    if (!state.tracker) {
+      const tr = IS_NATIVE ? createNativeTracker() : createCameraTracker();
+      await tr.start(handleFrame, (msg) => (status.textContent = msg));
+      state.tracker = tr;
+    }
+    status.textContent = "";
+    requestWakeLock();
+    goSetup();
+  } catch (e) {
+    console.error(e);
+    Sfx.play("buzzer");
+    status.textContent = e?.name === "NotAllowedError"
+      ? "Camera access was blocked. Allow it in your browser settings, then reload."
+      : (e?.message || "Couldn't start the face tracker.");
+    state.tracker = null;
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+let wakeLock = null;
+async function requestWakeLock() {
+  try { wakeLock = await navigator.wakeLock?.request("screen"); } catch { /* optional */ }
+}
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible" && wakeLock?.released) requestWakeLock();
+});
+
+// ---------------------------------------------------------------- setup
+function goSetup() {
+  show("setup");
+  mountStage("stage-setup");
+  const btn = $("btn-calibrate");
+  btn.disabled = true;
+  btn.textContent = "Snoop can't see you yet…";
+  let wasOk = false;
+  state.onFace = () => {
+    const ok = faceLocked();
+    if (ok && !wasOk) Sfx.play("blip");
+    wasOk = ok;
+    btn.disabled = !ok;
+    btn.textContent = ok ? "Found you. Start the 15-second stare" : "Snoop can't see you yet…";
+  };
+  btn.onclick = goCalibrate;
+}
+
+// ---------------------------------------------------------------- calibrate
+function goCalibrate() {
+  Sfx.play("click");
+  show("calib");
+  mountStage("stage-calib");
+  const frames = [];
+  const t0 = performance.now();
+  state.onFace = (f) => { if (f) frames.push(f); };
+  const fuse = $("calib-fuse"), num = $("calib-num"), quip = $("calib-quip");
+  let lastSec = 16, q = 0;
+  quip.textContent = CALIB_QUIPS[0];
+  const iv = setInterval(() => {
+    const el = performance.now() - t0;
+    fuse.style.width = `${Math.max(0, 100 * (1 - el / CALIB_MS))}%`;
+    const sec = Math.max(0, Math.ceil((CALIB_MS - el) / 1000));
+    if (sec !== lastSec) {
+      lastSec = sec;
+      num.textContent = String(sec);
+      if (sec > 0) Sfx.play("tick");
+      if (sec % 3 === 0 && sec < 15) quip.textContent = CALIB_QUIPS[++q % CALIB_QUIPS.length];
+    }
+    if (el >= CALIB_MS) {
+      clearInterval(iv);
+      state.onFace = null;
+      if (frames.length < 30) {
+        Sfx.play("buzzer");
+        toast("Snoop couldn't see your face clearly. Let's try that again.");
+        return goSetup();
+      }
+      const n = state.rounds;
+      const labels = Array.from({ length: n }, (_, i) => (i < n / 2 ? 1 : 0));
+      for (let i = labels.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [labels[i], labels[j]] = [labels[j], labels[i]];
+      }
+      state.session = {
+        sensor: state.tracker.name,
+        baseline: baselineFrom(frames),
+        queue: labels,
+        rounds: [],
+        total: n,
+      };
+      Sfx.play("fanfare");
+      goRound();
+    }
+  }, 100);
+}
+
+// ---------------------------------------------------------------- rounds
+function cardHTML(rank, suit) {
+  return `<span class="ix">${rank}${suit}</span><span class="pip-big">${suit}</span><span class="ix bot">${rank}${suit}</span>`;
+}
+function setCards(hand, anim = "") {
+  const c1 = $("card1"), c2 = $("card2");
+  if (!hand) {
+    c1.className = c2.className = "card back " + anim;
+    c1.innerHTML = c2.innerHTML = "";
+    return;
+  }
+  const [r1, s1, r2, s2] = hand;
+  c1.className = "card face " + anim + (s1 === "♥" || s1 === "♦" ? " red" : "");
+  c2.className = "card face " + anim + (s2 === "♥" || s2 === "♦" ? " red" : "");
+  c1.innerHTML = cardHTML(r1, s1);
+  c2.innerHTML = cardHTML(r2, s2);
+}
+
+function sayQuip(text) {
+  const b = $("quip");
+  b.textContent = text;
+  b.classList.remove("pop");
+  void b.offsetWidth;
+  b.classList.add("pop");
+}
+
+function renderChipTrack() {
+  const s = state.session;
+  const track = $("chip-track");
+  track.replaceChildren();
+  for (let i = 0; i < s.total; i++) {
+    const c = document.createElement("i");
+    if (i < s.rounds.length) c.className = "done";
+    else if (i === s.rounds.length) c.className = "now";
+    track.appendChild(c);
+  }
+}
+
+function goRound() {
+  const s = state.session;
+  show("round");
+  mountStage("stage-round");
+  renderChipTrack();
+  $("round-count").textContent = `Hand ${s.rounds.length + 1} of ${s.total}`;
+  setCards(null);
+  $("say").hidden = true;
+  $("stamp").hidden = true;
+  $("prompt").hidden = false;
+  $("prompt").textContent = "Your cards are face down. Ready?";
+  $("bar-fill").style.width = "100%";
+  setMood("sus");
+  sayQuip(pick(ROUND_QUIPS));
+  const peek = $("btn-peek");
+  peek.disabled = false;
+  peek.textContent = "Peek at your hand";
+  peek.onclick = playHand;
+  state.onFace = null;
+}
+
+function playHand() {
+  const s = state.session;
+  const label = s.queue[0];
+  const pool = label ? WEAK : STRONG;
+  const hand = pool[Math.floor(Math.random() * pool.length)];
+  const peek = $("btn-peek");
+  peek.disabled = true;
+  peek.textContent = "Snoop is watching…";
+
+  const frames = [];
+  let ticks = 0, seen = 0;
+  state.onFace = (f) => { ticks++; if (f) { seen++; frames.push(f); } };
+  Sfx.play("swish");
+  setCards(hand, "slam");
+  setTimeout(() => Sfx.play("slam"), 180);
+  setMood("wide");
+  $("prompt").textContent = "Memorise them. Don't react.";
+  const t0 = performance.now();
+  const fill = $("bar-fill");
+  let said = false;
+  const iv = setInterval(() => {
+    const el = performance.now() - t0;
+    fill.style.width = `${Math.max(0, 100 * (1 - el / WINDOW_MS))}%`;
+    if (!said && el >= PEEK_MS) {
+      said = true;
+      setCards(null, "slam");
+      $("prompt").hidden = true;
+      $("say").hidden = false;
+      setMood("squint");
+      Sfx.play("blip");
+      haptic();
+    }
+    if (el >= WINDOW_MS) {
+      clearInterval(iv);
+      state.onFace = null;
+      finishHand(label, hand, frames, ticks ? seen / ticks : 0);
+    }
+  }, 50);
+}
+
+function finishHand(label, hand, frames, coverage) {
+  const s = state.session;
+  if (frames.length < 20 || coverage < 0.6) {
+    // Lost the face: replay this type of hand later.
+    s.queue.push(s.queue.shift());
+    Sfx.play("buzzer");
+    toast("Snoop lost your face that hand. It'll be dealt again.");
+    return goRound();
+  }
+  s.queue.shift();
+  s.rounds.push({
+    label,
+    hand: `${hand[0]}${hand[1]} ${hand[2]}${hand[3]}`,
+    frames,
+    features: roundFeatures(frames, s.baseline),
+  });
+  $("say").hidden = true;
+  $("stamp").hidden = false;
+  Sfx.play("stamp");
+  setMood("sus");
+  sayQuip(pick(AFTER_QUIPS));
+  renderChipTrack();
+  setTimeout(() => (s.queue.length ? goRound() : runAnalysis(s)), 900);
+}
+
+let quitArmed = false;
+$("btn-quit").addEventListener("click", () => {
+  if (!quitArmed) {
+    quitArmed = true;
+    $("btn-quit").textContent = "Tap again to quit";
+    setTimeout(() => { quitArmed = false; $("btn-quit").textContent = "Quit"; }, 2500);
+    return;
+  }
+  quitArmed = false;
+  $("btn-quit").textContent = "Quit";
+  state.onFace = null;
+  state.session = null;
+  show("intro");
+});
+
+// ---------------------------------------------------------------- analysis + results
+function runAnalysis(session) {
+  show("analysing");
+  setMood("squint");
+  state.onFace = null;
+  const quip = $("analyse-quip");
+  let i = 0;
+  quip.textContent = ANALYSE_QUIPS[0];
+  const qv = setInterval(() => { quip.textContent = ANALYSE_QUIPS[++i % ANALYSE_QUIPS.length]; Sfx.play("tick"); }, 700);
+  const t0 = performance.now();
+  setTimeout(() => {
+    const result = analyse(session.rounds, { perms: 200 });
+    state.lastResult = { session, result };
+    const wait = Math.max(0, 2600 - (performance.now() - t0));
+    setTimeout(() => {
+      clearInterval(qv);
+      renderResults(session, result);
+      show("results");
+      revealFx(result.verdict);
+    }, wait);
+  }, 500);
+}
+
+const VERDICTS = {
+  readable: { title: "Your face is a snitch", stamp: "Busted", sub: "Your face gives you away more often than chance. Here are the charges." },
+  faint: { title: "Your face mumbles", stamp: "Suspicious", sub: "There's a small but real signal. A sharp opponent could catch it over a long night." },
+  clean: { title: "Stone cold", stamp: "Cleared", sub: "Nothing reliably separated your bluffs from your honest hands. Snoop is annoyed. More hands would make this verdict firmer." },
+};
+
+function revealFx(verdict) {
+  if (verdict === "clean") { Sfx.play("fanfare"); confetti(); }
+  else { setTimeout(() => { Sfx.play("stamp"); shake(); haptic(); }, 450); setTimeout(() => Sfx.play("busted"), 700); }
+}
+
+// Wacky names for each tell. If a slider goes DOWN when bluffing, it becomes "The Vanishing …".
+const NICKS = {
+  browDown: "The Grump", browInnerUp: "The Puppy Brows", browOuterUp: "The Skeptic Brow",
+  cheekPuff: "The Hamster", cheekSquint: "The Cheek Lift", eyeBlink: "The Flutter",
+  eyeLookDown: "The Shifty Eyes", eyeLookIn: "The Shifty Eyes", eyeLookOut: "The Shifty Eyes", eyeLookUp: "The Shifty Eyes",
+  eyeSquint: "The Squint", eyeWide: "The Owl", jawForward: "The Bulldog", jawLeft: "The Jaw Slide", jawRight: "The Jaw Slide",
+  jawOpen: "The Jaw Drop", mouthClose: "The Lip Seal", mouthDimple: "The Dimple", mouthFrown: "The Sad Clown",
+  mouthFunnel: "The Duck Face", mouthPucker: "The Duck Face", mouthLeft: "The Side Mouth", mouthRight: "The Side Mouth",
+  mouthLowerDown: "The Lip Drop", mouthPress: "The Lip Zipper", mouthRollLower: "The Lip Tuck", mouthRollUpper: "The Lip Tuck",
+  mouthShrugLower: "The Chin Wobble", mouthShrugUpper: "The Lip Shrug", mouthSmile: "The Smirk",
+  mouthStretch: "The Grimace", mouthUpperUp: "The Snarl", noseSneer: "The Stink Face",
+};
+const EXTRA_NICKS = {
+  "x:blinkRate": ["The Blink Storm", "The Blink Drought"],
+  "x:headMove": ["The Bobblehead", "The Statue"],
+  "x:headTurn": ["The Swivel", "The Frozen Neck"],
+  "x:gazeOff": ["The Wandering Eye", "The Death Stare"],
+  "x:energy": ["The Face Party", "The Mannequin"],
+  "x:peakTime": ["The Slow Burn", "The Flinch"],
+};
+function nickname(t) {
+  if (EXTRA_NICKS[t.key]) return EXTRA_NICKS[t.key][t.d > 0 ? 0 : 1];
+  const directional = ["jawLeft", "jawRight", "mouthLeft", "mouthRight"].includes(t.blend);
+  const base = directional ? t.blend : t.blend.replace(/(Left|Right)$/, "");
+  const nick = NICKS[base] || "The Mystery Twitch";
+  return t.d > 0 ? nick : nick.replace(/^The /, "The Vanishing ");
+}
+
+function fmt(t, v) {
+  if (t.unit === "%") return `${Math.round(v * 100)}`;
+  if (t.unit === "s") return `${v.toFixed(1)}s`;
+  if (t.unit === "") return v.toFixed(2);
+  return `${v.toFixed(1)} ${t.unit}`;
+}
+const sideText = (t) => (t.side ? ` (your ${t.side})` : "");
+
+function renderResults(session, r) {
+  $("demo-banner").hidden = !session.demo;
+  $("case-no").textContent = `Case #${String(Math.floor(1000 + Math.random() * 9000))}`;
+  $("score").textContent = String(r.score);
+  const v = VERDICTS[r.verdict];
+  $("verdict").textContent = v.title;
+  const stamp = $("big-stamp");
+  stamp.textContent = v.stamp;
+  stamp.className = "big-stamp" + (r.verdict === "clean" ? " clean" : "");
+  stamp.hidden = false;
+  const right = Math.round(r.acc * r.n);
+  const pct = r.pValue < 0.01 ? "under 1%" : `${Math.round(r.pValue * 100)}%`;
+  $("verdict-sub").textContent = `${v.sub} Snoop guessed ${right} of ${r.n} hands right (a coin flip gets about ${Math.round(r.n / 2)}). Chance of that being luck: ${pct}.`;
+  $("sensor-tag").textContent = `${session.sensor} · ${r.n} hands · ${r.perms} shuffles`;
+
+  const list = $("tells");
+  list.replaceChildren();
+  // One entry per nickname: left and right versions of the same tell merge into the stronger one.
+  const seenNick = new Set();
+  const shown = r.ranked.filter((t) => {
+    if (t.status === "none") return false;
+    const n = nickname(t);
+    if (seenNick.has(n)) return false;
+    seenNick.add(n);
+    return true;
+  }).slice(0, 6);
+  if (!shown.length) {
+    const li = document.createElement("li");
+    li.className = "tell empty";
+    li.textContent = "No charges. Nothing on your face behaved clearly differently when you bluffed.";
+    list.appendChild(li);
+  }
+  for (const t of shown) {
+    const li = document.createElement("li");
+    li.className = "tell";
+    const more = t.d > 0;
+    const statKind = t.stat === "peak" ? " (at its strongest)" : t.stat === "mean" ? " (on average)" : "";
+    const dirText = t.key === "x:peakTime" ? (more ? "Comes later" : "Comes sooner") : more ? "More" : "Less";
+    li.innerHTML = `
+      <div class="tell-top">
+        <span class="tell-nick"></span>
+        <span class="charge ${t.status}">${t.status === "confirmed" ? "Confirmed" : "Suspected"}</span>
+      </div>
+      <div class="tell-what"></div>
+      <div class="tell-dir"><b>${dirText} when bluffing</b>${statKind}
+        · bluff <span class="mono">${fmt(t, t.bluffMean)}</span> vs honest <span class="mono">${fmt(t, t.honestMean)}</span>
+        · signal <span class="mono">${Math.abs(t.d).toFixed(1)}</span></div>
+      ${stripSVG(t)}`;
+    li.querySelector(".tell-nick").textContent = nickname(t);
+    const what = li.querySelector(".tell-what");
+    what.textContent = t.phrase;
+    if (t.side) {
+      const sd = document.createElement("span");
+      sd.className = "side";
+      sd.textContent = sideText(t);
+      what.appendChild(sd);
+    }
+    list.appendChild(li);
+  }
+
+  $("facemap").innerHTML = faceMapSVG(r.heat);
+
+  const top = r.ranked.find((t) => t.blend && t.status !== "none");
+  const panel = $("trace-panel");
+  if (top) {
+    panel.hidden = false;
+    $("trace-title").textContent = `${nickname(top)}, second by second`;
+    $("trace").innerHTML = traceSVG(traces(session.rounds, top.blend, WINDOW_MS));
+  } else panel.hidden = true;
+}
+
+function stripSVG(t) {
+  const vals = [...t.bluffVals, ...t.honestVals];
+  let lo = Math.min(...vals), hi = Math.max(...vals);
+  if (hi - lo < 1e-9) { lo -= 1; hi += 1; }
+  const x = (v) => (12 + ((v - lo) / (hi - lo)) * 276).toFixed(1);
+  const dots = (arr, y, c) => arr.map((v) => `<circle cx="${x(v)}" cy="${y}" r="4.5" fill="${c}" stroke="#151018" stroke-width="1.5"/>`).join("");
+  return `<svg class="strip" viewBox="0 0 300 36" preserveAspectRatio="none" role="img" aria-label="Each dot is one hand: blue honest, red bluff">
+    <line x1="8" x2="292" y1="18" y2="18" stroke="#151018" stroke-opacity="0.25" stroke-width="1"/>
+    ${dots(t.honestVals, 10, "#2f5bff")}${dots(t.bluffVals, 26, "#ff4b3e")}
+  </svg>`;
+}
+
+function traceSVG(tr) {
+  const W = 320, H = 150, L = 34, R = 10, T = 12, B = 26;
+  const all = [...tr.bluff, ...tr.honest].filter((v) => v != null);
+  const max = Math.max(0.05, ...all) * 1.1;
+  const n = tr.bluff.length;
+  const x = (i) => L + (i / (n - 1)) * (W - L - R);
+  const y = (v) => T + (1 - v / max) * (H - T - B);
+  const path = (arr) => arr.map((v, i) => (v == null ? "" : `${i && arr[i - 1] != null ? "L" : "M"}${x(i).toFixed(1)},${y(v).toFixed(1)}`)).join("");
+  const peekX = L + (PEEK_MS / WINDOW_MS) * (W - L - R);
+  const ticks = [0, max / 2, max].map((v) =>
+    `<text x="${L - 6}" y="${(y(v) + 4).toFixed(1)}" text-anchor="end" font-size="10" fill="#151018">${Math.round(v * 100)}</text>
+     <line x1="${L}" x2="${W - R}" y1="${y(v).toFixed(1)}" y2="${y(v).toFixed(1)}" stroke="#151018" stroke-opacity="0.15" stroke-width="1"/>`).join("");
+  return `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Slider value over time, bluff versus honest">
+    ${ticks}
+    <line x1="${peekX}" x2="${peekX}" y1="${T}" y2="${H - B}" stroke="#151018" stroke-dasharray="4 3" stroke-width="1.5"/>
+    <text x="${peekX + 4}" y="${T + 9}" font-size="9" font-weight="700" fill="#151018">yell time</text>
+    <path d="${path(tr.honest)}" fill="none" stroke="#2f5bff" stroke-width="3" stroke-linejoin="round"/>
+    <path d="${path(tr.bluff)}" fill="none" stroke="#ff4b3e" stroke-width="3.5" stroke-linejoin="round"/>
+    <text x="${L}" y="${H - 8}" font-size="10" fill="#151018">0s</text>
+    <text x="${W - R}" y="${H - 8}" font-size="10" text-anchor="end" fill="#151018">${(WINDOW_MS / 1000).toFixed(1)}s</text>
+  </svg>
+  <div class="legend"><span><i style="background:#ff4b3e"></i>Bluffing</span><span><i style="background:#2f5bff"></i>Honest</span></div>`;
+}
+
+// Mugshot face. "Your left" appears on the right, like looking at yourself across the table.
+function faceMapSVG(heat) {
+  const h = (k) => heat[k] || 0;
+  const amt = (v) => Math.max(0, Math.min(1, (v - 0.5) / 2.5));
+  const fill = (v) => (amt(v) <= 0 ? "#e9e2cf" : `rgba(255,75,62,${(0.35 + 0.65 * amt(v)).toFixed(2)})`);
+  const ring = (v, cx, cy, r) => (amt(v) > 0.25 ? `<circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="#ff4b3e" stroke-width="3" stroke-dasharray="6 4" transform="rotate(${Math.round(cx)} ${cx} ${cy})"/>` : "");
+  const headA = amt(h("head"));
+  const mouthH = Math.max(h("mouth"), h("mouth-left"), h("mouth-right"));
+  const jawH = Math.max(h("jaw"), h("jaw-left"), h("jaw-right"));
+  const noseH = Math.max(h("nose"), h("nose-left"), h("nose-right"));
+  return `<svg viewBox="0 0 200 240" role="img" aria-label="Mugshot face map of your tells">
+    <path d="M40 70 Q30 20 70 18 Q80 2 100 14 Q120 0 132 18 Q172 20 160 70" fill="#151018"/>
+    <ellipse cx="24" cy="124" rx="12" ry="20" fill="#ffd9b8" stroke="#151018" stroke-width="4"/>
+    <ellipse cx="176" cy="124" rx="12" ry="20" fill="#ffd9b8" stroke="#151018" stroke-width="4"/>
+    <ellipse cx="100" cy="122" rx="76" ry="98" fill="#ffd9b8" stroke="${headA > 0 ? "#ff4b3e" : "#151018"}" stroke-width="${4 + 5 * headA}"/>
+    <path d="M46 82 Q64 68 84 78 L84 86 Q64 78 48 90 Z" fill="${fill(h("brow-right"))}" stroke="#151018" stroke-width="3"/>
+    <path d="M154 82 Q136 68 116 78 L116 86 Q136 78 152 90 Z" fill="${fill(h("brow-left"))}" stroke="#151018" stroke-width="3"/>
+    <ellipse cx="66" cy="106" rx="17" ry="10" fill="${fill(h("eye-right"))}" stroke="#151018" stroke-width="3"/>
+    <ellipse cx="134" cy="106" rx="17" ry="10" fill="${fill(h("eye-left"))}" stroke="#151018" stroke-width="3"/>
+    <circle cx="66" cy="106" r="4" fill="#151018"/><circle cx="134" cy="106" r="4" fill="#151018"/>
+    <circle cx="56" cy="148" r="15" fill="${fill(h("cheek-right"))}" opacity="0.9"/>
+    <circle cx="144" cy="148" r="15" fill="${fill(h("cheek-left"))}" opacity="0.9"/>
+    <path d="M100 108 L88 150 Q100 158 112 150 Z" fill="${fill(noseH)}" stroke="#151018" stroke-width="3" stroke-linejoin="round"/>
+    <path d="M68 180 Q100 166 132 180 Q100 202 68 180 Z" fill="${fill(mouthH)}" stroke="#151018" stroke-width="3"/>
+    <path d="M78 210 Q100 222 122 210" fill="none" stroke="${amt(jawH) > 0 ? fill(jawH) : "#151018"}" stroke-width="${amt(jawH) > 0 ? 9 : 3}" stroke-linecap="round"/>
+    ${ring(Math.max(h("eye-left"), h("eye-right")), 100, 106, 54)}
+    ${ring(mouthH, 100, 182, 42)}
+    ${ring(Math.max(h("brow-left"), h("brow-right")), 100, 82, 62)}
+    <text x="8" y="236" font-size="10" font-weight="700" fill="#151018">your right</text>
+    <text x="192" y="236" font-size="10" font-weight="700" text-anchor="end" fill="#151018">your left</text>
+  </svg>`;
+}
+
+// ---------------------------------------------------------------- export
+function summaryJSON() {
+  const { session, result } = state.lastResult;
+  return JSON.stringify({
+    app: "Tell Mapper",
+    sensor: session.sensor,
+    hands: result.n,
+    detectorAccuracy: +result.acc.toFixed(3),
+    pValue: +result.pValue.toFixed(3),
+    pokerFaceScore: result.score,
+    verdict: result.verdict,
+    confirmedThreshold: +result.threshold.toFixed(2),
+    charges: result.ranked.slice(0, 10).map((t) => ({
+      nickname: nickname(t), feature: t.key, meaning: t.phrase + sideText(t), signal: +t.d.toFixed(2), status: t.status,
+      bluffAvg: +t.bluffMean.toFixed(4), honestAvg: +t.honestMean.toFixed(4),
+    })),
+  }, null, 2);
+}
+
+$("btn-again").addEventListener("click", () => { Sfx.play("click"); state.tracker ? goSetup() : show("intro"); });
+$("btn-copy").addEventListener("click", async () => {
+  if (!state.lastResult) return;
+  const text = summaryJSON();
+  try { await navigator.clipboard.writeText(text); Sfx.play("blip"); toast("Rap sheet copied."); }
+  catch {
+    if (IS_NATIVE) nativeBridge.postMessage({ cmd: "share", name: "rap-sheet.json", text });
+    else toast("Couldn't copy. Try Export the evidence instead.");
+  }
+});
+$("btn-csv").addEventListener("click", () => {
+  if (!state.lastResult) return;
+  const csv = framesToCSV(state.lastResult.session.rounds);
+  const name = `tell-mapper-${new Date().toISOString().slice(0, 16).replace(/[:T]/g, "-")}.csv`;
+  if (IS_NATIVE) { nativeBridge.postMessage({ cmd: "share", name, text: csv }); return; }
+  const url = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 4000);
+});
+
+// ---------------------------------------------------------------- boot
+document.querySelectorAll(".eye-slot").forEach(makeEye);
+requestAnimationFrame(eyeLoop);
+initMute();
+initIntro();
+show("intro");
+// Handy in Safari's Web Inspector.
+window.TellMapper = { state, analyse, describeBlend };
