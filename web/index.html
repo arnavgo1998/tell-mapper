@@ -30,9 +30,9 @@
       </header>
 
       <div class="how-cards">
-        <div class="how-card c1"><span class="num">1</span><b>Warm up</b><span>12 questions about a card you can both see. A secret note tells you when to lie. Snoop learns your lying face.</span></div>
+        <div class="how-card c1"><span class="num">1</span><b>Practice</b><span>12 questions about a card the cop can see. Lie whenever you like. He learns what your lies look like.</span></div>
         <div class="how-card c2"><span class="num">2</span><b>Lie to the cop</b><span>Pick a card in your head. He gets 8 yes/no questions. Lie whenever you like. Say your answers out loud.</span></div>
-        <div class="how-card c3"><span class="num">3</span><b>Save the cat</b><span>Every <q>LIAR!</q> gets Mr. Whiskers the cat squirted. Keep him dry and escape all 3 rounds.</span></div>
+        <div class="how-card c3"><span class="num">3</span><b>Save the cat</b><span>Every <q>LIAR!</q> squirts Mr. Whiskers and scores for the cop. Every lie that slips by scores for you. Naming your card is +2.</span></div>
       </div>
 
       <p id="sensor-line" class="sensor-line"></p>
@@ -246,7 +246,7 @@
       <div class="deck-grid tappable" id="reveal-grid"></div>
       <section class="panel" id="rv-evidence" hidden>
         <h3>The evidence</h3>
-        <p class="rv-sum" id="rv-sum"></p>
+        <div class="rv-sum" id="rv-sum"></div>
         <ol class="qa-list" id="rv-list"></ol>
         <p class="fine">Bars show how long you took to answer.</p>
       </section>
@@ -258,7 +258,7 @@
       <article class="rapsheet">
         <header class="rs-head"><span>Case closed</span><span class="mono" id="case-no2">Case #0000</span></header>
         <div class="case-top">
-          <div class="case-big"><span id="case-escapes">0/3</span><small>rounds escaped</small></div>
+          <div class="case-big"><span id="case-escapes">0–0</span><small>you vs the cop</small></div>
           <div class="case-cat"><span id="case-cat"></span><small id="case-cat-state">bone dry</small></div>
         </div>
         <h2 id="case-title"></h2>

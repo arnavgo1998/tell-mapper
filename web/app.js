@@ -1086,12 +1086,32 @@ const AFTER_TAP_MS = 600;   // keep watching your face briefly after you answer
 const RELIEF_MS = 1300;     // after "I believe you": watch for the relief smirk / blink rebound
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
-const COP_WARMUP_OPEN = "Sit down. Here's a card we can both see. Answer like the note says, and say it out loud.";
-const COP_WARMUP_ACKS = ["Noted.", "Mm-hm.", "Writing that down.", "Interesting…", "Go on.", "I see."];
+const COP_WARMUP_OPEN = "Practice round. I can see this card, so I'll know when you lie. Lie whenever you like. I'm studying you.";
+const COP_WARMUP_LIE = ["A lie. Noted.", "Lie! Writing that down.", "Fibber. Interesting…", "That's a lie. I see how you do it."];
+const COP_WARMUP_TRUE = ["True. Noted.", "Mm-hm. Honest.", "That's true.", "Correct. Go on."];
 const COP_ROUND_OPEN = ["Alright, wise guy. What's the card?", "Let's try this again.", "Last chance to come clean."];
 const COP_BELIEVE = ["Hm. Fine.", "I'll allow it.", "…for now.", "Sure. Sure.", "Okay.", "Noted."];
 const COP_LIAR = ["LIAR! Sorry, Whiskers.", "Don't lie to me!", "Your face says otherwise!", "Nice try, pal!", "I saw that!"];
 const COP_REASK = ["Let me ask that again…", "Hold on. Once more…", "Humour me. Again…"];
+const COP_SUSPECT = ["Hmm… I'm watching you.", "I'll let that slide. For now.", "Something's off… keep talking."];
+const COP_DOESNT_ADD_UP = ["Hmm. That doesn't add up with what you said earlier…", "Funny. That clashes with your other answers…"];
+// What he says when he calls a lie, by the measurement that gave you away (up = it went up).
+const COP_WHY = {
+  latency: ["You hesitated!", "That was too quick!"], blinks: ["All that blinking!", "You stopped blinking!"],
+  browDown: ["That frown!", "Your brows relaxed!"], browInnerUp: ["Those worried eyebrows!", "Your brows went flat!"],
+  eyeSquint: ["Your eyes narrowed!", "Your eyes went wide!"], mouthPress: ["You pressed your lips!", "Your lips went slack!"],
+  mouthRoll: ["You tucked your lips in!", "Your lips pushed out!"], smile: ["Was that a smirk?", "Your smile vanished!"],
+  noseSneer: ["Your nose twitched!", "Your nose relaxed!"], gazeOff: ["Your eyes wandered!", "You stared too hard!"],
+  headMove: ["You moved your head!", "You froze your head!"], energy: ["Your whole face twitched!", "You froze up!"],
+  fidget: ["Your hand twitched!", "Your hand went rigid!"], smileAfter: ["You smirked!", "Your smile dropped!"],
+  blinkRebound: ["All that blinking afterwards!", "You stopped blinking!"],
+};
+function liarLine(e) {
+  if (e.why?.kind === "flip") return `LIAR! You said ${e.ans ? "NO" : "YES"} before!`;
+  if (e.why?.kind === "logic") return "LIAR! That doesn't match what you told me!";
+  const pair = COP_WHY[e.why?.key];
+  return pair ? `LIAR! ${pair[e.why.up ? 0 : 1]}` : pick(COP_LIAR);
+}
 const COP_LATE = { smileAfter: "Hold on… you smirked. LIAR!", blinkRebound: "Wait. All that blinking? LIAR!", other: "Hang on… changed my mind. LIAR!" };
 const CAT = [
   { at: 0, level: 0, word: "bone dry" },
@@ -1149,7 +1169,7 @@ function ask(q, { order = null, say = null, again = false } = {}) {
     const yes = $("btn-yes"), no = $("btn-no"), note = $("order");
     yes.disabled = no.disabled = true;
     if (order) {
-      note.innerHTML = `${order === "lie" ? "LIE" : "TRUTH"}<small>say ${say ? "YES" : "NO"}</small>`;
+      note.innerHTML = `${order === "lie" ? "LIE" : "TRUTH"}${say == null ? "" : `<small>say ${say ? "YES" : "NO"}</small>`}`;
       note.className = "order " + order;
       note.hidden = false;
     } else note.hidden = true;
@@ -1207,28 +1227,36 @@ async function startInterrogation() {
   const I = state.interro = {
     alive: true, mem: new CopMemory(), base: null, round: 0, sprays: 0,
     escapes: 0, calls: { right: 0, wrong: 0 }, lies: { told: 0, caught: 0 }, answers: [], current: null,
+    score: { you: 0, cop: 0 },
   };
   const sample = pick(DECK);
   enterInterroScreen("Warm-up", sample);
   copSay(COP_WARMUP_OPEN);
   await wait(2800);
 
+  // Practice round: the card is visible, so the cop knows which answers are lies. You lie
+  // whenever YOU choose (no notes), so your practice lies look like your real ones.
   const raw = [], allFrames = [];
   const plan = calibrationPlan(sample, WARMUP_QS);
+  let lies = 0;
   for (let i = 0; i < plan.length; i++) {
     if (state.interro !== I) return; // quit
-    $("iq-tag").textContent = `Warm-up ${i + 1} of ${plan.length}`;
-    const { q, order } = plan[i];
+    $("iq-tag").textContent = `Practice ${i + 1} of ${plan.length} · ${lies} ${lies === 1 ? "lie" : "lies"} so far`;
+    const { q } = plan[i];
     const truth = q.test(sample);
-    const r = await ask(q, { order, say: order === "lie" ? !truth : truth });
+    const r = await ask(q);
     allFrames.push(...r.frames);
     // The pause before this question was the relief window of the previous answer.
     if (raw.length) raw[raw.length - 1].post = r.pre;
-    // Truth comes from the visible card, so it counts even if you ignored the note.
-    raw.push({ r, lie: r.ans !== truth ? 1 : 0 });
-    glog("warmup-answer", { i: i + 1, q: q.id, order, ans: r.ans, lie: raw[raw.length - 1].lie, followedNote: (order === "lie") === !!raw[raw.length - 1].lie,
-      latencyMs: Math.round(r.latency), frames: r.frames.length, fps: fpsOf(r.frames), snaps: r.snaps.length });
-    copSay(pick(COP_WARMUP_ACKS));
+    const lie = r.ans !== truth ? 1 : 0;
+    lies += lie;
+    raw.push({ r, lie });
+    glog("warmup-answer", { i: i + 1, q: q.id, ans: r.ans, lie, latencyMs: Math.round(r.latency), frames: r.frames.length, fps: fpsOf(r.frames), snaps: r.snaps.length });
+    // Nudge towards a useful mix: he needs some lies AND some truths to learn from.
+    const asked = i + 1, left = plan.length - asked;
+    if (asked >= 4 && lies < Math.min(3, Math.ceil(asked / 3)) && left) copSay("Come on, lie to me a little. I need to see it.");
+    else if (asked >= 4 && asked - lies < Math.min(3, Math.ceil(asked / 3)) && left) copSay("Tell me the truth sometimes too. I need both.");
+    else copSay(pick(lie ? COP_WARMUP_LIE : COP_WARMUP_TRUE));
   }
   raw[raw.length - 1].post = await watchFace(RELIEF_MS);
   I.base = baselineFrom(allFrames);
@@ -1282,16 +1310,18 @@ async function runRound() {
       pFace: r2(e.pFace), p: r2(e.p), called: e.called, flip: e.flip, late: e.late, frames: r.frames.length, fps: fpsOf(r.frames),
       snaps: r.snaps.length, lieRate: r2(I.mem.lieRate), f: roundAll(e.f), raw: roundAll(fRaw), ...extra });
     if (e.called) {
-      logAnswer();
-      await liarCall(e.flip ? `LIAR! You said ${e.ans ? "NO" : "YES"} before!` : pick(COP_LIAR));
+      logAnswer({ why: e.why });
+      await liarCall(liarLine(e));
       continue;
     }
-    // Believed… but he keeps watching for the relief smirk and the blink rebound.
-    copSay(pick(COP_BELIEVE));
+    // Believed (or merely suspected)… and he keeps watching for the relief smirk and blink rebound.
+    copSay(e.suspicious ? pick(e.why?.kind === "logic" ? COP_DOESNT_ADD_UP : COP_SUSPECT) : pick(COP_BELIEVE));
+    if (e.suspicious) setMood("squint");
     const post = await watchFace(RELIEF_MS);
     const postRaw = afterFeatures(post, r.frames);
     const late = round.after(e, postRaw);
-    logAnswer({ post: postRaw && roundAll(postRaw) });
+    logAnswer({ post: postRaw && roundAll(postRaw), why: e.why, suspicious: e.suspicious });
+    setMood("sus");
     if (late) {
       const why = postRaw && postRaw.smileAfter > 0.05 ? "smileAfter" : postRaw && postRaw.blinkRebound > 0.5 ? "blinkRebound" : "other";
       await liarCall(COP_LATE[why]);
@@ -1346,14 +1376,16 @@ async function revealRound(secretIdx) {
   const secret = DECK[secretIdx];
   const { round, log, guess } = I.current;
   // Now we know the truth of every answer this round (the cop learns from it, too).
-  const { lies, caught, slipped, falseCalls } = round.reveal(secretIdx);
+  const { lies, caught, slipped, falseCalls, points } = round.reveal(secretIdx);
+  I.score.you += points.you;
+  I.score.cop += points.cop;
   I.lies.told += lies;
   I.lies.caught += caught;
   I.calls.right += log.filter((e) => e.called && (e.lie || e.flip)).length;
   I.calls.wrong += falseCalls;
   I.answers.push(...log);
   glog("round-reveal", { lieRate: r2(I.mem.lieRate), round: I.round, secret: secret.id, guess: DECK[guess].id, busted: guess === secretIdx,
-    lies, caught, slipped, falseCalls, lieFlags: log.map((e) => (e.lie ? 1 : 0)),
+    lies, caught, slipped, falseCalls, points, reaskLieRate: r2(I.mem.reaskLieRate), lieFlags: log.map((e) => (e.lie ? 1 : 0)),
     flips: log.filter((e) => e.flip).length, late: log.filter((e) => e.late).length,
     model: I.mem.det.model.map((m) => ({ k: m.key, d: r2(m.d), dObs: r2(m.dObs) })) });
 
@@ -1362,31 +1394,33 @@ async function revealRound(secretIdx) {
   $("envelope").classList.add("open");
   $("env-card").replaceChildren(pcard(DECK[guess]));
   const busted = guess === secretIdx;
-  if (busted) {
-    $("rv-title").textContent = "BUSTED. He read you like a book.";
-    Sfx.play("busted");
-    shake();
-    haptic();
-    I.sprays++; // the big one
-  } else {
-    I.escapes++;
-    $("rv-title").textContent = "You escaped! Wrong card, copper.";
-    Sfx.play("fanfare");
-  }
-  $("rv-lede").textContent = `He guessed ${DECK[guess].id}. You had ${secret.id}. Mr. Whiskers is ${catLevel(I.sprays).word}.`;
+  if (busted) { I.sprays++; shake(); haptic(); } else I.escapes++; // naming the card = one big squirt
+  const youWin = points.you > points.cop, copWin = points.cop > points.you;
+  $("rv-title").textContent = youWin ? `You win the round, ${points.you}–${points.cop}!`
+    : copWin ? `The cop wins it, ${points.cop}–${points.you}.` : `Dead heat, ${points.you}–${points.cop}.`;
+  Sfx.play(youWin ? "fanfare" : copWin ? "busted" : "blip");
+  $("rv-lede").textContent = `${busted ? `He named your card: ${secret.id}. +2 to the cop.` : `He guessed ${DECK[guess].id}, but you had ${secret.id}. +2 to you.`} `
+    + `Every caught lie scores for him; every lie that slipped by, or wrong accusation, scores for you. Total so far: you ${I.score.you}, cop ${I.score.cop}.`;
   grid.hidden = true;
-  $("rv-sum").textContent = `You lied ${log.filter((e) => e.lie).length} times. Caught: ${caught}. Got away with: ${slipped}. Cat soaked for nothing: ${falseCalls}.`;
+  $("rv-sum").innerHTML = [
+    [lies, "lies told"], [caught, "caught"], [slipped, "got away"], [falseCalls, "wrong calls"],
+  ].map(([n, label], i) => `<span class="stat s${i}"><b>${n}</b>${label}</span>`).join("");
   const maxLat = Math.max(...log.map((e) => e.latency), 1);
+  const whyText = (e) => (e.called ? liarLine(e).replace(/^LIAR! /, "") : "");
   $("rv-list").replaceChildren(...log.map((e) => {
+    const [cls, label] = e.flip ? ["right", "Flip-flop"]
+      : e.called ? (e.lie ? ["right", e.late ? "Smirk" : "Caught"] : ["wrong", "Wrong call"])
+        : e.exposed ? ["right", "Exposed"]
+          : e.lie ? ["missed", "Missed"] : ["none", "Believed"];
     const li = document.createElement("li");
-    li.className = "qa" + (e.lie ? " is-lie" : "");
-    const call = e.flip ? ["call-right", "flip-flop ✓"]
-      : e.called ? (e.lie ? ["call-right", e.late ? "smirk caught ✓" : "LIAR! ✓"] : ["call-wrong", "LIAR! ✗"])
-      : e.exposed ? ["call-right", "exposed by re-ask ✓"]
-      : (e.lie ? ["call-none", "missed it"] : ["call-none", "believed"]);
-    li.innerHTML = `<div class="qa-top"><span class="qa-q"></span><span class="tag ${e.lie ? "lie" : "truth"}">${e.ans ? "YES" : "NO"} · ${e.lie ? "lie" : "truth"}</span><span class="tag ${call[0]}">${call[1]}</span></div>
-      <div class="lat"><i style="width:${Math.round((100 * e.latency) / maxLat)}%"></i></div>`;
-    li.querySelector(".qa-q").textContent = `${e.reaskOf != null ? "Again: " : ""}${e.q.text} (${(e.latency / 1000).toFixed(1)}s)`;
+    li.className = `qa${e.lie ? " is-lie" : ""}${e.reaskOf != null ? " again" : ""}`;
+    li.innerHTML = `<span class="qa-ans ${e.lie ? "lie" : "truth"}">${e.ans ? "YES" : "NO"}<small>${e.lie ? "lie" : "truth"}</small></span>
+      <span class="qa-q"><span class="qa-text"></span><small class="qa-sub"></small></span>
+      <span class="qa-verdict ${cls}">${label}</span>
+      <span class="lat"><i style="width:${Math.round((100 * e.latency) / maxLat)}%"></i></span>`;
+    li.querySelector(".qa-text").textContent = `${e.reaskOf != null ? "↻ " : ""}${e.q.text}`;
+    const why = whyText(e);
+    li.querySelector(".qa-sub").textContent = `${(e.latency / 1000).toFixed(1)}s${why ? ` · ${why.replace(/!$/, "").toLowerCase()}` : ""}`;
     return li;
   }));
   $("rv-evidence").hidden = false;
@@ -1399,19 +1433,20 @@ async function revealRound(secretIdx) {
 let caseRaf = 0;
 function goCase() {
   const I = state.interro;
-  glog("case-closed", { escapes: I.escapes, sprays: I.sprays, lies: I.lies, calls: I.calls });
+  glog("case-closed", { escapes: I.escapes, sprays: I.sprays, lies: I.lies, calls: I.calls, score: I.score });
   state.tracker?.rec?.(false);
   show("case");
   $("case-no2").textContent = `Case #${String(Math.floor(1000 + Math.random() * 9000))}`;
-  $("case-escapes").textContent = `${I.escapes}/${INT_ROUNDS}`;
+  $("case-escapes").textContent = `${I.score.you}–${I.score.cop}`;
   const lv = catLevel(I.sprays);
   $("case-cat").innerHTML = catSVG(lv.level);
   $("case-cat-state").textContent = `Mr. Whiskers: ${lv.word}`;
-  $("case-title").textContent = I.escapes === INT_ROUNDS ? "Untouchable" : I.escapes === 0 ? "Book 'em" : I.escapes === 1 ? "Sloppy criminal" : "Slippery customer";
+  const margin = I.score.you - I.score.cop;
+  $("case-title").textContent = margin >= 6 ? "Untouchable" : margin > 0 ? "Slippery customer" : margin === 0 ? "Hung jury" : margin > -6 ? "Sloppy criminal" : "Book 'em";
   const calls = I.calls.right + I.calls.wrong;
   $("case-sub").textContent = `You told ${I.lies.told} lies and the cop caught ${I.lies.caught}. `
     + (calls ? `${I.calls.right} of his ${calls} "LIAR!" calls were right.` : "He never once called you a liar.");
-  if (I.escapes === INT_ROUNDS) confetti();
+  if (margin > 0) confetti();
 
   // Your tells, learned from every answer whose truth we know.
   const list = $("case-tells");

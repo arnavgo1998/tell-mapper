@@ -208,6 +208,18 @@ export function trainDetector(samples, { priorN = 8, lieRate = 0.35, maxD = 1.5,
       const p = sigmoid(logit(lieRate) + (k ? s / div : 0));
       return Math.max(0.08, Math.min(0.92, p));
     },
+    // The measurement that pushed this answer hardest towards "lie", and which way it moved.
+    explain(f) {
+      let best = null, bestC = 0;
+      for (const m of used) {
+        const v = f?.[m.key];
+        if (v == null || !Number.isFinite(v)) continue;
+        const z = Math.max(-3, Math.min(3, (v - m.mid) / m.sigma));
+        const c = m.d * z;
+        if (c > bestC) { bestC = c; best = { key: m.key, up: z > 0 }; }
+      }
+      return best;
+    },
     // Measurements ranked by how strongly they separated lies from truths (observed).
     tells() {
       return model
@@ -238,11 +250,15 @@ function medians(rows) {
 const minus = (f, ref) => Object.fromEntries(Object.entries(f).map(([k, v]) => [k, ref[k] == null ? v : v - ref[k]]));
 
 export class CopMemory {
-  constructor({ priorLieRate = 0.35, priorWeight = 4, detector = {} } = {}) {
+  // warmupLatency false: the warm-up doesn't teach hesitation (reading a LIE note slows
+  // you down in a way real lies don't), so timing is learned from real rounds only.
+  constructor({ priorLieRate = 0.35, priorWeight = 4, detector = {}, warmupLatency = true } = {}) {
     this.detOpts = detector;
+    this.warmupLatency = warmupLatency;
     this.history = [];      // raw measurements of every answer so far, in order
     this.samples = [];      // answers whose truth we know, as {f (relative), lie, w, warm}
     this.rounds = [];       // {lies, n} per revealed round
+    this.reask = { lies: 0, n: 0 };   // lies on re-asked questions (some people come clean when asked again)
     this.priorLieRate = priorLieRate;
     this.priorWeight = priorWeight;
     this.det = trainDetector([]);
@@ -260,7 +276,11 @@ export class CopMemory {
   // Warm-up: [{f (raw), lie}]. Centred on the warm-up's own normal.
   learnWarmup(items) {
     const ref = medians(items.map((x) => x.f));
-    for (const x of items) this.samples.push({ f: minus(x.f, ref), lie: x.lie, w: 1, warm: true });
+    for (const x of items) {
+      const f = minus(x.f, ref);
+      if (!this.warmupLatency) delete f.latency;
+      this.samples.push({ f, lie: x.lie, w: 1, warm: true });
+    }
     this.history.push(...items.map((x) => x.f));
     this.retrain();
   }
@@ -278,7 +298,23 @@ export class CopMemory {
   }
   predict(fRel) { return this.det.predict(fRel); }
   // After a reveal: [{f (relative), lie}].
+  // How often this player lies when re-asked, shrunk towards their overall rate.
+  get reaskLieRate() {
+    const w = 4;
+    return Math.max(0.1, Math.min(0.9, (this.reask.lies + this.lieRate * w) / (this.reask.n + w)));
+  }
+  // Face/timing chance, shifted to this player's habit for the kind of question (first ask or re-ask).
+  predictIn(fRel, isReask) {
+    const p = this.det.predict(fRel);
+    if (!isReask) return p;
+    const lo = (x) => Math.log(x / (1 - x));
+    const shifted = 1 / (1 + Math.exp(-(lo(p) + lo(this.reaskLieRate) - lo(this.lieRate))));
+    return Math.max(0.08, Math.min(0.92, shifted));
+  }
   learnRound(items) {
+    for (const x of items) {
+      if (x.reask) { this.reask.n++; this.reask.lies += x.lie ? 1 : 0; }
+    }
     for (const x of items) this.samples.push({ f: x.f, lie: x.lie, w: 1, warm: false });
     this.rounds.push({ lies: items.filter((x) => x.lie).length, n: items.length });
     this.retrain();
@@ -297,7 +333,11 @@ export class CopMemory {
 // let an honest player get caught ~96% of the time, a poker face escape ~83%, and a
 // leaky face get caught about twice as often, with ~2 sprays a round.
 export const QUESTIONS_PER_ROUND = 8;
-export const LIAR_AT = 0.5;
+// Raised from 0.5 to 0.6 after replaying three real games: wrong calls 10 → 3, lies caught 25 → 21.
+// Between SUSPECT_AT and LIAR_AT he says he's suspicious but doesn't squirt.
+export const LIAR_AT = 0.6;
+export const SUSPECT_AT = 0.45;
+export const SUSPECT_MARGIN = 0.08;
 
 export function newCase() {
   return { belief: DECK.map(() => 1 / DECK.length), asked: [] };
@@ -334,9 +374,13 @@ const REASK_MIN_P = 0.3;      // only answers he half-suspects are worth asking 
 export class Round {
   // faceVeto: logic alone can't call "LIAR!" when the face/timing reading says "probably true"
   // (below this). Stops one undetected lie turning later true answers into accusations.
-  constructor(mem, { faceVeto = 0.35 } = {}) {
+  // flipNeutral: after a flip-flop, neither answer counts when working out the card.
+  // callAt: how sure he must be to yell "LIAR!".
+  constructor(mem, { faceVeto = 0.35, flipNeutral = false, callAt = LIAR_AT } = {}) {
     this.mem = mem;
     this.faceVeto = faceVeto;
+    this.flipNeutral = flipNeutral;
+    this.callAt = callAt;
     this.cs = newCase();
     this.log = [];
     this.newAsked = 0;
@@ -360,7 +404,7 @@ export class Round {
   // Hear an answer. Flip-flopping on a re-ask is an automatic "LIAR!".
   hear(q, ans, fRaw, reaskOf = null) {
     const { rel, hid } = this.mem.observe(fRaw);
-    const e = { q, ans, f: rel, hid, pFace: this.mem.predict(rel), reaskOf, called: false, flip: false, late: false, p: 0 };
+    const e = { q, ans, f: rel, hid, pFace: this.mem.predictIn(rel, reaskOf != null), reaskOf, called: false, flip: false, late: false, p: 0 };
     this.log.push(e);
     if (!this.cs.asked.includes(q.id)) this.cs.asked.push(q.id);
     if (reaskOf != null) {
@@ -370,7 +414,8 @@ export class Round {
     }
     this.rebuild();
     e.p = e.flip ? 1 : this.lieChance(this.log.length - 1);
-    if (e.p >= LIAR_AT && e.pFace >= this.faceVeto) e.called = true;
+    if (e.p >= this.callAt && e.pFace >= this.faceVeto) e.called = true;
+    this.judge(e);
     return e;
   }
 
@@ -378,18 +423,33 @@ export class Round {
   after(e, postRaw) {
     if (e.called || !postRaw) return false;
     Object.assign(e.f, this.mem.addPost(e.hid, postRaw));
-    e.pFace = this.mem.predict(e.f);
+    e.pFace = this.mem.predictIn(e.f, e.reaskOf != null);
     this.rebuild();
     e.p = this.lieChance(this.log.indexOf(e));
-    if (e.p >= LIAR_AT && e.pFace >= this.faceVeto) { e.called = true; e.late = true; return true; }
+    if (e.p >= this.callAt && e.pFace >= this.faceVeto) { e.called = true; e.late = true; this.judge(e); return true; }
+    this.judge(e);
     return false;
+  }
+
+  // Why he thinks what he thinks: a flip-flop, logic (the answer clashes with the others),
+  // or the measurement that pushed hardest. `suspicious`: leaning "lie" but not calling it.
+  judge(e) {
+    const logicPush = e.p - e.pFace, facePush = e.pFace - this.mem.lieRate;
+    e.why = e.flip ? { kind: "flip" }
+      : logicPush > facePush && logicPush > 0.08 ? { kind: "logic" }
+        : { kind: "face", ...(this.mem.det.explain(e.f) || {}) };
+    // Suspicious = clearly more suspicious than usual FOR THIS PLAYER (a frequent liar starts
+    // every answer near their lie rate, so a fixed bar would make him nag on every answer).
+    e.suspicious = !e.called && e.p >= Math.max(SUSPECT_AT, this.mem.lieRate + SUSPECT_MARGIN);
   }
 
   // Beliefs about the card from every answer, each trusted by (1 - its face/timing lie chance).
   rebuild(skip = -1) {
     const belief = DECK.map(() => 1);
+    const ignored = new Set();
+    if (this.flipNeutral) this.log.forEach((e, i) => { if (e.flip) { ignored.add(i); ignored.add(e.reaskOf); } });
     this.log.forEach((e, i) => {
-      if (i === skip) return;
+      if (i === skip || ignored.has(i)) return;
       DECK.forEach((c, k) => { belief[k] *= e.q.test(c) === e.ans ? 1 - e.pFace : e.pFace; });
     });
     const tot = belief.reduce((s, v) => s + v, 0) || 1;
@@ -425,8 +485,12 @@ export class Round {
     const lies = this.log.filter((e) => e.lie).length;
     const caught = this.log.filter((e) => e.lie && (e.called || e.exposed)).length;
     const falseCalls = this.log.filter((e) => e.called && !e.lie && !e.flip).length;
-    this.mem.learnRound(this.log.map((e) => ({ f: e.f, lie: e.lie ? 1 : 0 })));
-    return { lies, caught, slipped: lies - caught, falseCalls, busted: this.guess() === secretIdx };
+    this.mem.learnRound(this.log.map((e) => ({ f: e.f, lie: e.lie ? 1 : 0, reask: e.reaskOf != null })));
+    // Points: lies decide the round; naming the card is a 2-point bonus.
+    const busted = this.guess() === secretIdx;
+    const slipped = lies - caught;
+    const points = { cop: caught + (busted ? 2 : 0), you: slipped + falseCalls + (busted ? 0 : 2) };
+    return { lies, caught, slipped, falseCalls, busted, points };
   }
 }
 
