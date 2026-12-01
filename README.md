@@ -55,6 +55,14 @@ First-timers get a 4-screen walkthrough; **How to play** on the start screen sho
 
 *The original poker version: the start screen, and the "rap sheet" for the built-in demo player (a made-up player with a planted tell).*
 
+<p><img src="docs/images/compare-poker-hand.png" width="560"></p>
+
+*A hand in the original version: peek at the cards (here 10♣ 4♥, junk), then the cards flip and you bluff, "I've got a monster!" Later the line became "I fold!", so the lie is folding a great hand.*
+
+<p><img src="docs/images/v2-poker-hand.png" width="200"> <img src="docs/images/v2-poker-yell.png" width="200"></p>
+
+*Today's poker mode: A♣ K♣, then "I fold!", with the line shown where the cards were.*
+
 <p><img src="docs/images/compare-eye-level.png" width="520"> <img src="docs/images/chart-hands.png" width="360"></p>
 
 *Left: the eye-level fix. Right: how many hands a moderate tell needs (simulated).*
