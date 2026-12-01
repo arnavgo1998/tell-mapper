@@ -303,7 +303,9 @@ export class CopMemory {
       const w = 0.5 ** (this.rounds.length - 1 - i);
       num += w * r.lies; den += w * r.n;
     });
-    return Math.max(0.15, Math.min(0.85, num / den));
+    // Capped below 50%: above that he'd believe the opposite of every answer, and a player who
+    // lied a lot last round and switches to the truth would fool him completely (playtest log).
+    return Math.max(0.15, Math.min(MAX_LIE_RATE, num / den));
   }
   // Warm-up: [{f (raw), lie}]. Centred on the warm-up's own normal.
   learnWarmup(items) {
@@ -376,6 +378,7 @@ export const QUESTIONS_PER_ROUND = 8;
 export const LIAR_AT = 0.6;
 export const SUSPECT_AT = 0.45;
 export const TRUST_AFTER_CALLS = 2;
+export const MAX_LIE_RATE = 0.45;
 export const SUSPECT_MARGIN = 0.08;
 
 export function newCase() {
