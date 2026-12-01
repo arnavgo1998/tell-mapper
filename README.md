@@ -19,6 +19,10 @@ This README is also the project's lab notebook: the idea we started from, what w
 
 First-timers get a 4-screen walkthrough; **How to play** on the start screen shows it again. The older **bluff poker** mode is still there under "Or play bluff poker".
 
+<p><img src="docs/images/v5-intro-players.png" width="200"> <img src="docs/images/v5-walkthrough.png" width="200"> <img src="docs/images/v5-practice-block.png" width="200"> <img src="docs/images/v5-liar.png" width="200"></p>
+
+*Today's game: choose who's playing, the first-time walkthrough, a practice block ("LIE · 1 of 3"), and a "LIAR!" call with the live "lies caught" counter.*
+
 | | How | Face reading |
 |---|---|---|
 | **iPhone app** (the point of the project) | Build `ios/` with Xcode, see [CLAUDE.md](CLAUDE.md) | Face ID TrueDepth sensor via Apple ARKit: 51 face measurements + head position, 60 times a second |
@@ -47,6 +51,14 @@ First-timers get a 4-screen walkthrough; **How to play** on the start screen sho
 | Owner's real 30-hand game | Strongest difference: brows lowering, signal 0.65 (below the 0.8 "suspected" bar); detector 9/30 | Confirmed honestly as "not proven" |
 | Pre-registered test: does your face react to good cards in the first second? | No (signal 0.17, 33% chance of luck) | — |
 
+<p><img src="docs/images/v1-poker-intro.png" width="200"> <img src="docs/images/v1-poker-results.png" width="200"></p>
+
+*The original poker version: the start screen, and the "rap sheet" for the built-in demo player (a made-up player with a planted tell).*
+
+<p><img src="docs/images/compare-eye-level.png" width="520"> <img src="docs/images/chart-hands.png" width="360"></p>
+
+*Left: the eye-level fix. Right: how many hands a moderate tell needs (simulated).*
+
 **Lesson.** Bluffing at a phone with nothing at stake barely shows on the face. This matches the research: people spot lies about 54% of the time, barely above a coin flip.
 
 ### 2. Research: what faces actually give away
@@ -63,9 +75,17 @@ Three research passes (the science of facial reactions, what the iPhone can meas
 
 **How the cop thinks** (`web/interrogation.js`): he keeps odds for each of the 12 items and updates them after every answer, trusting each answer by how truthful your face looked. He picks the question that narrows the items down fastest. He judges each answer against *your recent normal* (faces drift over a game), learns how often you lie, re-asks doubtful answers, and after "I believe you" watches for a relief smirk or a burst of blinking. Tuning was done on simulated players, then corrected with real games.
 
+<p><img src="docs/images/v3-warmup-note.png" width="200"> <img src="docs/images/v3-liar-cat.png" width="200"> <img src="docs/images/v3-pick-cards.png" width="200"> <img src="docs/images/v3-report.png" width="200"></p>
+
+*The first interrogation version (commit `577fad4`): per-question TRUTH/LIE notes in the warm-up, a "LIAR!" squirting Mr. Whiskers, the 12 court cards, and the first evidence report. All of these were later changed (see below). The very first card and cat drawings, which looked unfinished, were replaced before they were ever committed, so no picture of them survives. Since then every stage is kept here.*
+
 ### 4. Playtesting with real game logs
 
 The app keeps a numbers-only game log on the phone, copied to a Mac after each game. Each finding below came from real games, and each fix was checked by **replaying those real games** through the new cop.
+
+<p><img src="docs/images/chart-playtests.png" width="760"></p>
+
+*Ten real playtests by the owner, labelled with what changed before each one. Wrong "LIAR!" calls fell to 0–1 a game once the 0.6 bar and the face veto were in (games 5–10). The share of lies caught depends a lot on how the player played that game.*
 
 | What the log showed | Evidence | Change | Effect |
 |---|---|---|---|
@@ -82,10 +102,16 @@ The app keeps a numbers-only game log on the phone, copied to a Mac after each g
 | Believed the opposite of everything | After a 5-of-8-lies round, he assumed 53% lies; the next round was honest | Assumed lie rate capped at 45% | |
 | Practice was confusing, then too one-sided | Per-question "LIE · say NO" notes caused mix-ups; free practice gave 9 lies and 3 truths | Blocks: LIE ×3, TRUTH ×3, repeat (also cancels drift) | 12 of 12 followed |
 
+<p><img src="docs/images/chart-liar-bar.png" width="420"></p>
+
 **Design changes from playtesting:**
 - **Cards → fruits.** Card questions confused people. Fruits use simple questions ("Is it red?", "Is it spiky?"), every fruit has a unique set of answers, and every pair differs on at least 2 questions.
 - **Lie-based scoring.** He rarely named the item, so rounds are scored on lies caught versus lies that slipped by.
 - **Removed: the "lineup" finale** ("Is it THIS card?"). It worked once (2× slower denial of the real card) but felt like being forced to confess.
+
+<p><img src="docs/images/v4-lineup.png" width="200"> <img src="docs/images/v5-pick-fruits.png" width="200"> <img src="docs/images/v5-report.png" width="260"></p>
+
+*The removed lineup finale; the 12 fruits that replaced the cards; the redesigned evidence report (stat tiles, one row per answer, a verdict chip such as Caught, Flip-flop, Missed or Wrong call).*
 - **Removed: Mr. Whiskers** (a cartoon cat squirted on every "LIAR!"). Fun, but a distraction from the core.
 - **Declined:** voice analysis and a countdown clock.
 
@@ -99,6 +125,8 @@ We checked all 169 answers with known truth from six real games:
 | Timing alone | 49% |
 | Face + timing + logic (contradictions) | 67% |
 
+<p><img src="docs/images/chart-sensor.png" width="640"></p>
+
 **Lesson.** The sensor delivers plenty of data (about 100 snapshots × 59 values per answer), but the **hand-picked summaries weren't capturing the tell**. Almost all catches came from logic. Simulations kept assuming faces behave tidily; real data showed they don't. From here on, **real data decides**.
 
 ### 6. Going heavy on the sensor: searching the raw data
@@ -111,6 +139,8 @@ We checked all 169 answers with known truth from six real games:
 - 30 signals agreed across both games, where luck gives ~1 (at most 17).
 - Most were confounded: practice answers were mostly truths and round answers mostly lies, and the two phases differ anyway. Checked **within practice only** and **within rounds only**, one group survived everywhere: **the "mouth freeze"**. In the first 0.6 s after the question, the upper lip, dimples, nose and lower lip go still before a lie.
 - As one score it separates the owner's lies **67–74%** per game. It's now one of the cop's measurements.
+
+<p><img src="docs/images/chart-raw-search.png" width="420"></p>
 
 ### 7. A personal lie model for each player
 
@@ -131,6 +161,10 @@ We checked all 169 answers with known truth from six real games:
 | Same, no tell | 50–63% (no invented tell), trust ≈ 0 |
 | Training speed, 160 answers × 235 measurements | 46 ms on a Mac |
 | Owner's 2 recorded games: train on one, test on the other | **71% and 73%**: encouraging, not yet proven |
+
+<p><img src="docs/images/v5-case-notebook.png" width="260"></p>
+
+*End of a game with Snoop's notebook. This screenshot comes from a test run on top of the owner's real profile: games 1–2 are the owner's recorded games (game 2's 71% is real), and the last bar is the simulated test game.*
 
 ---
 
@@ -163,7 +197,10 @@ node tests/learner.test.mjs         # the personal model: finds real tells, does
 ```bash
 python3 tools/raw_tells.py game-A.jsonl game-B.jsonl   # which raw signals hold up across games
 node tools/learning_curve.mjs game-*.jsonl             # personal model trained on some games, tested on others
+python3 tools/make_charts.py                           # redraws the charts in docs/images/
 ```
+
+**Keeping the record.** Every experiment adds its numbers and a picture here: screenshots of each stage in `docs/images/` (`v1-` the original poker version → `v5-` today) and charts of the results (`chart-*`).
 
 ---
 
@@ -179,7 +216,8 @@ web/                 the game (static site, also bundled into the iPhone app)
   art.js             the 12 fruit tiles (SVG)
 ios/TellMapper/      the iPhone app: ARKit Face ID sensor, web view, game log, raw recordings, profiles
 tests/               automated tests (above)
-tools/               analysis of real recordings (above)
+tools/               analysis of real recordings and the charts (above)
+docs/images/         screenshots of every stage and charts of the results
 project.yml          Xcode project definition (XcodeGen)
 vercel.json          serves web/ as a static site
 ```
