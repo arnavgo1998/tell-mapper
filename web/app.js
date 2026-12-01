@@ -11,7 +11,7 @@ import {
   demoSession, traces, framesToCSV, describeBlend,
 } from "./analysis.js";
 import {
-  DECK, calibrationPlan, answerFeatures, afterFeatures, CopMemory, Round, QUESTIONS_PER_ROUND, lineupQuestion,
+  DECK, calibrationPlan, answerFeatures, afterFeatures, CopMemory, Round, QUESTIONS_PER_ROUND,
 } from "./interrogation.js";
 import { cardSVG, catSVG, pistolSVG } from "./art.js";
 
@@ -1327,45 +1327,8 @@ async function runRound() {
       await liarCall(COP_LATE[why]);
     }
   }
-  await runLineup(round, I);
-  if (state.interro !== I) return; // quit
   I.current = { round, log: round.log, guess: round.guess() };
   goReveal();
-}
-
-// The lineup finale: his top suspects, one at a time, "Is it THIS card?". People tend to
-// react more to their real card than to an ordinary lie, even while saying NO.
-async function runLineup(round, I) {
-  const picks = round.lineupCards();
-  for (let i = picks.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [picks[i], picks[j]] = [picks[j], picks[i]]; }
-  I.current = { lineup: picks };
-  $("question").textContent = "";
-  setMood("squint");
-  copSay("The lineup. My top suspects. Is it THIS card? Answer every one.");
-  $("iq-card").classList.add("lineup");
-  await wait(2400);
-  for (let k = 0; k < picks.length; k++) {
-    if (state.interro !== I) return;
-    const card = DECK[picks[k]];
-    $("iq-tag").textContent = `Round ${I.round} · the lineup · ${k + 1} of ${picks.length}`;
-    const el = pcard(card);
-    el.classList.add("slam-in");
-    $("iq-card").replaceChildren(el);
-    Sfx.play("slam");
-    const q = lineupQuestion(card);
-    const r = await ask(q);
-    const fRaw = answerFeatures(r.frames, r.latency, baseFor(r.pre, I.base));
-    const e = round.hear(q, r.ans, fRaw, null);
-    Object.assign(e, { latency: r.latency, snaps: r.snaps, round: I.round });
-    copSay(pick(["Hm.", "Interesting…", "Next suspect.", "Noted.", "I see."]));
-    const post = await watchFace(900);
-    round.after(e, afterFeatures(post, r.frames));
-    glog("lineup-answer", { round: I.round, card: card.id, ans: r.ans, latencyMs: Math.round(r.latency), pFace: r2(e.pFace),
-      frames: r.frames.length, f: roundAll(e.f), raw: roundAll(fRaw) });
-  }
-  $("iq-card").classList.remove("lineup");
-  copSay("I've seen enough.");
-  await wait(1000);
 }
 
 // Collect your face for a while (no question on screen).
@@ -1412,7 +1375,6 @@ async function revealRound(secretIdx) {
   [...grid.children].forEach((b, i) => { b.disabled = true; b.classList.toggle("chosen", i === secretIdx); b.classList.toggle("dim", i !== secretIdx); });
   const secret = DECK[secretIdx];
   const { round, log, guess } = I.current;
-  const lineupIds = log.filter((e) => e.lineup).map((e) => e.q.card.id);
   // Now we know the truth of every answer this round (the cop learns from it, too).
   const { lies, caught, slipped, falseCalls, points } = round.reveal(secretIdx);
   I.score.you += points.you;
@@ -1438,7 +1400,6 @@ async function revealRound(secretIdx) {
     : copWin ? `The cop wins it, ${points.cop}–${points.you}.` : `Dead heat, ${points.you}–${points.cop}.`;
   Sfx.play(youWin ? "fanfare" : copWin ? "busted" : "blip");
   $("rv-lede").textContent = `${busted ? `He named your card: ${secret.id}. +2 to the cop.` : `He guessed ${DECK[guess].id}, but you had ${secret.id}. +2 to you.`} `
-    + (lineupIds.length ? (lineupIds.includes(secret.id) ? "Your card was in his lineup. " : "Your card never made his lineup. ") : "")
     + `Every caught lie scores for him; every lie that slipped by, or wrong accusation, scores for you. Total so far: you ${I.score.you}, cop ${I.score.cop}.`;
   grid.hidden = true;
   $("rv-sum").innerHTML = [
@@ -1447,18 +1408,17 @@ async function revealRound(secretIdx) {
   const maxLat = Math.max(...log.map((e) => e.latency), 1);
   const whyText = (e) => (e.called ? liarLine(e).replace(/^LIAR! /, "") : "");
   $("rv-list").replaceChildren(...log.map((e) => {
-    const [cls, label] = e.lineup ? (e.lie ? ["yours", "Your card"] : ["lineup", "Lineup"])
-      : e.flip ? ["right", "Flip-flop"]
+    const [cls, label] = e.flip ? ["right", "Flip-flop"]
       : e.called ? (e.lie ? ["right", e.late ? "Smirk" : "Caught"] : ["wrong", "Wrong call"])
         : e.exposed ? ["right", "Exposed"]
           : e.lie ? ["missed", "Missed"] : ["none", "Believed"];
     const li = document.createElement("li");
-    li.className = `qa${e.lie ? " is-lie" : ""}${e.reaskOf != null ? " again" : ""}${e.lineup ? " in-lineup" : ""}`;
+    li.className = `qa${e.lie ? " is-lie" : ""}${e.reaskOf != null ? " again" : ""}`;
     li.innerHTML = `<span class="qa-ans ${e.lie ? "lie" : "truth"}">${e.ans ? "YES" : "NO"}<small>${e.lie ? "lie" : "truth"}</small></span>
       <span class="qa-q"><span class="qa-text"></span><small class="qa-sub"></small></span>
       <span class="qa-verdict ${cls}">${label}</span>
       <span class="lat"><i style="width:${Math.round((100 * e.latency) / maxLat)}%"></i></span>`;
-    li.querySelector(".qa-text").textContent = e.lineup ? `Lineup: is it the ${e.q.card.id}?` : `${e.reaskOf != null ? "↻ " : ""}${e.q.text}`;
+    li.querySelector(".qa-text").textContent = `${e.reaskOf != null ? "↻ " : ""}${e.q.text}`;
     const why = whyText(e);
     li.querySelector(".qa-sub").textContent = `${(e.latency / 1000).toFixed(1)}s${why ? ` · ${why.replace(/!$/, "").toLowerCase()}` : ""}`;
     return li;

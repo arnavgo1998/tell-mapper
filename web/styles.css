@@ -492,10 +492,3 @@ q { quotes: "“" "”"; font-weight: 700; }
 .case-big small, .case-cat small { font-weight: 700; font-size: 0.8rem; }
 .case-clip { position: relative; width: min(100%, 260px); aspect-ratio: 3 / 4; margin: 0 auto; border: var(--line); border-color: var(--tomato); outline: 3px solid var(--ink); border-radius: 14px; overflow: hidden; background: var(--ink); }
 .case-clip img { width: 100%; height: 100%; object-fit: cover; display: block; }
-
-/* The lineup finale */
-.iq-card.lineup .pcard { width: 128px; }
-.pcard.slam-in { animation: slam 0.45s cubic-bezier(.2, 1.6, .4, 1) both; }
-.qa.in-lineup { border-left: 5px solid var(--lemon); }
-.qa-verdict.lineup { background: transparent; border-color: rgba(21, 16, 24, 0.25); color: var(--paper-dim); }
-.qa-verdict.yours { background: var(--pink); }
