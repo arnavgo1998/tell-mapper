@@ -288,6 +288,9 @@ export class CopMemory {
     this.samples = [];      // answers whose truth we know, as {f (relative), lie, w, warm}
     this.rounds = [];       // {lies, n} per revealed round
     this.reask = { lies: 0, n: 0 };   // lies on re-asked questions (some people come clean when asked again)
+    // His own track record: how often his "LIAR!" calls are right, and how often an answer he
+    // believed turns out to be a lie. Used when working out the secret.
+    this.record = { calls: 0, right: 0, believed: 0, missed: 0 };
     this.priorLieRate = priorLieRate;
     this.priorWeight = priorWeight;
     this.det = trainDetector([]);
@@ -327,6 +330,10 @@ export class CopMemory {
   }
   predict(fRel) { return this.det.predict(fRel); }
   // After a reveal: [{f (relative), lie}].
+  // Starts from sensible defaults and adjusts to each player as rounds are revealed.
+  get callPrecision() { const w = 6; return Math.max(0.55, Math.min(0.95, (this.record.right + 0.85 * w) / (this.record.calls + w))); }
+  get missRate() { const w = 6; return Math.max(0.05, Math.min(0.45, (this.record.missed + 0.25 * w) / (this.record.believed + w))); }
+
   // How often this player lies when re-asked, shrunk towards their overall rate.
   get reaskLieRate() {
     const w = 4;
@@ -343,6 +350,8 @@ export class CopMemory {
   learnRound(items) {
     for (const x of items) {
       if (x.reask) { this.reask.n++; this.reask.lies += x.lie ? 1 : 0; }
+      if (x.called) { this.record.calls++; if (x.lie || x.flip) this.record.right++; }
+      else { this.record.believed++; if (x.lie) this.record.missed++; }
     }
     for (const x of items) this.samples.push({ f: x.f, lie: x.lie, w: 1, warm: false });
     this.rounds.push({ lies: items.filter((x) => x.lie).length, n: items.length });
@@ -366,6 +375,7 @@ export const QUESTIONS_PER_ROUND = 8;
 // Between SUSPECT_AT and LIAR_AT he says he's suspicious but doesn't squirt.
 export const LIAR_AT = 0.6;
 export const SUSPECT_AT = 0.45;
+export const TRUST_AFTER_CALLS = 2;
 export const SUSPECT_MARGIN = 0.08;
 
 export function newCase() {
@@ -405,8 +415,11 @@ export class Round {
   // (below this). Stops one undetected lie turning later true answers into accusations.
   // flipNeutral: after a flip-flop, neither answer counts when working out the card.
   // callAt: how sure he must be to yell "LIAR!".
-  constructor(mem, { faceVeto = 0.35, flipNeutral = false, callAt = LIAR_AT } = {}) {
+  // trustCalls: when working out the secret (and picking questions), count his own "LIAR!" calls
+  // as evidence, more firmly the more he's catching this player this round.
+  constructor(mem, { faceVeto = 0.35, flipNeutral = false, callAt = LIAR_AT, trustCalls = true } = {}) {
     this.mem = mem;
+    this.trustCalls = trustCalls;
     this.faceVeto = faceVeto;
     this.flipNeutral = flipNeutral;
     this.callAt = callAt;
@@ -473,18 +486,43 @@ export class Round {
   }
 
   // Beliefs about the card from every answer, each trusted by (1 - its face/timing lie chance).
+  // skip >= 0 is used while deciding a "LIAR!" call: then answers count by the face reading
+  // only, so trusting earlier calls can't snowball into the next call. The overall belief
+  // (used to pick questions and the final guess) trusts the calls he has made (trustCalls).
   rebuild(skip = -1) {
+    const trust = this.trustCalls && skip < 0;
     const belief = DECK.map(() => 1);
     const ignored = new Set();
     if (this.flipNeutral) this.log.forEach((e, i) => { if (e.flip) { ignored.add(i); ignored.add(e.reaskOf); } });
     this.log.forEach((e, i) => {
       if (i === skip || ignored.has(i)) return;
-      DECK.forEach((c, k) => { belief[k] *= e.q.test(c) === e.ans ? 1 - e.pFace : e.pFace; });
+      const pl = this.lieWeight(e, trust);
+      DECK.forEach((c, k) => { belief[k] *= e.q.test(c) === e.ans ? 1 - pl : pl; });
     });
     const tot = belief.reduce((s, v) => s + v, 0) || 1;
     const out = belief.map((v) => v / tot);
     if (skip < 0) this.cs.belief = out;
     return out;
+  }
+
+  // How much he doubts an answer when working out the secret.
+  // How much this player seems to be lying THIS round: the share of answers he has called
+  // so far, shrunk towards their usual rate. A heavy liar gets caught a lot, an honest player
+  // hardly ever, so this tracks a change of strategy within the round.
+  roundLieRate() {
+    const w = 4, calls = this.log.filter((e) => e.called).length;
+    return Math.max(0.1, Math.min(0.85, (calls + this.mem.lieRate * w) / (this.log.length + w)));
+  }
+
+  // With trust, when working out the secret an answer he called "LIAR!" on counts as a lie,
+  // more firmly the more he's catching this player this round (a stray wrong call on an honest
+  // player counts for little; five calls on a heavy liar count for a lot). Answers he believed
+  // keep their face reading.
+  lieWeight(e, trust) {
+    if (!trust || !e.called) return e.pFace;
+    // Only once he has caught this player at least twice this round (one stray call proves little).
+    if (this.log.filter((x) => x.called).length < TRUST_AFTER_CALLS) return e.pFace;
+    return Math.max(e.pFace, Math.min(0.85, 0.45 + 0.6 * this.roundLieRate()));
   }
 
   // Chance answer i is a lie, given its face/timing reading AND every other answer (logic).
@@ -514,7 +552,7 @@ export class Round {
     const lies = this.log.filter((e) => e.lie).length;
     const caught = this.log.filter((e) => e.lie && (e.called || e.exposed)).length;
     const falseCalls = this.log.filter((e) => e.called && !e.lie && !e.flip).length;
-    this.mem.learnRound(this.log.map((e) => ({ f: e.f, lie: e.lie ? 1 : 0, reask: e.reaskOf != null })));
+    this.mem.learnRound(this.log.map((e) => ({ f: e.f, lie: e.lie ? 1 : 0, reask: e.reaskOf != null, called: e.called, flip: e.flip })));
     // Points: lies decide the round; naming the card is a 2-point bonus.
     const busted = this.guess() === secretIdx;
     const slipped = lies - caught;
