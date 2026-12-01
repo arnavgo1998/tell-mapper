@@ -121,7 +121,7 @@ We checked all 169 answers with known truth from six real games:
 
 | What the cop uses | Separates lies from truths |
 |---|---|
-| Face + timing alone (15 hand-picked measurements) | **52%** (coin flip); varied 38–61% by game |
+| Face + timing alone (15 hand-picked measurements at the time) | **52%** (coin flip); varied 38–61% by game |
 | Timing alone | 49% |
 | Face + timing + logic (contradictions) | 67% |
 
@@ -173,6 +173,46 @@ We checked all 169 answers with known truth from six real games:
 - **Working well:** the "LIAR!" calls (about 90% right in recent real games), honest scoring and a fair reveal. Your tells are logged game after game.
 - **The open question** this build is designed to answer: does the personal Face ID model keep reading *new* games better than chance as games accumulate? The notebook curve shows it per player.
 - **Known limit:** against a player who lies on about half their answers, naming the item stays rare (simulations: 6–16% whatever we tune). Half-lies carry almost no information about the item, so the game scores lies instead.
+
+---
+
+## How it learns
+
+In plain terms: Snoop keeps a scorecard on each player. Every answer whose truth he knows becomes a worked example ("here's what this player's face, head and hand did, and it *was* a lie"). From those he learns how much each measurement tips the odds towards a lie, and uses that to judge new answers. Three parts learn; two parts are plain reasoning.
+
+**1. The personal model** (`web/learner.js`), the machine-learning part.
+
+| Step | What happens |
+|---|---|
+| Labels | Practice answers are labelled at once (the fruit is visible); round answers when the player reveals their fruit |
+| Inputs (235 numbers per answer) | 58 sensor channels (51 face values, 6 head-pose values, phone twist) × 4 moments: the first 0.6 s after the question, while thinking, around the tap (−0.2 s to +0.3 s), and the biggest change. Each is relative to the face just before the question. Plus answer time and overall face and head motion |
+| Preparation | Standardised against the player's own data, capped at ±3 standard deviations; missing values count as average |
+| Model | **Logistic regression with L2 regularisation** (λ = 1.0), class-balanced so "he usually lies" can't be learned as a shortcut. Batch gradient descent, 600 steps, learning rate 0.1, on the phone. Size: ~700 numbers (~10 KB) |
+| Why this model | Each game gives ~40 examples. A neural network would need thousands from one person; logistic regression copes with tens to hundreds, resists flukes, and its weights show what it relies on |
+| Memory | Up to 640 examples per player (~16 games) in their profile on the phone |
+
+**2. The honesty check: is it actually learning?**
+- **Forward test each game:** at the end of a game, the model trained *only on earlier games* scores this game. That number is the bar in Snoop's notebook, and the bars form the learning curve.
+- **What the score means:** take one of the player's lies and one of their truths at random; how often does the model rate the lie as more suspicious? 50% is a coin flip, 100% is perfect. Statisticians call this the AUC.
+- **When it gets a say:** only after **3** scored games. Its trust ramps from 0 at an average of 58% to full at 72%, weighting recent games more. With only 2 games, a model trained on shuffled labels can reach ~70% by luck, which is why it needs 3.
+- **How its vote is used:** added to the cop's own face reading in proportion to that trust (summed on the log-odds scale). Its opinion is capped at 15–85%, so it can never decide a call on its own.
+
+**3. The cop's ongoing learning** (`web/interrogation.js`), every game:
+
+| What | How |
+|---|---|
+| Tell score per measurement (16 summaries, including the mouth freeze) | Lie-vs-truth gap in units of normal wobble, shrunk towards a starting guess (8 imaginary examples' worth), capped at 1.5, with a noise floor per measurement. Starting guesses: hesitation +0.6, mouth freeze −0.3, others 0 |
+| Recent normal | Each answer is compared with the median of the player's last 8 answers (faces drift during a game) |
+| Lie rate | Starts at 35%; each revealed round updates it, the latest round counting most (each older round half as much). **Capped at 45%** so answers always count as some evidence |
+| Re-ask habit | How often the player lies when asked again, shrunk towards their usual rate |
+| His own track record | How often his calls are right, and how often believed answers were lies |
+
+**Plain reasoning, not learning:**
+- **Which fruit:** Bayes' rule. He keeps odds for each of the 12 fruits and updates them after every answer, trusting each answer by its face reading. Once he has caught the player at least twice in a round, his own "LIAR!" calls also count as evidence.
+- **Which question:** the one with the most information gain (the answer that would narrow the fruits down most), with a re-ask after questions 4 and 6 if an earlier answer is at least 30% suspect.
+- **When to call "LIAR!":** combined chance ≥ 60%, and the face reading alone ≥ 35%, so logic can't accuse a face that looks honest. "Suspicious" (no call) when clearly above the player's usual.
+
+All of these settings were chosen by replaying real game logs; the simulated players only check that nothing breaks.
 
 ---
 
