@@ -55,6 +55,41 @@ export function calibrationPlan(card, n = 12, rand = Math.random) {
   return items;
 }
 
+// ---------------------------------------------------------------- practice plan
+// The practice round in blocks: LIE on the next 3, TRUTH on the next 3, and so on (6 of each).
+// Alternating blocks keep it easy to follow while stopping drift over time (getting faster,
+// relaxing) from looking like a tell. Each lie block mixes yes- and no-answers, so lying
+// never simply means "say NO".
+export const PRACTICE_BLOCK = 3;
+export function practicePlan(card, blocks = 4, rand = Math.random) {
+  const shuffled = (a) => {
+    a = a.slice();
+    for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(rand() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; }
+    return a;
+  };
+  const yes = shuffled(QUESTIONS.filter((q) => q.test(card)));
+  const no = shuffled(QUESTIONS.filter((q) => !q.test(card)));
+  let yi = 0, ni = 0;
+  const startWithLie = rand() < 0.5;
+  const items = [];
+  for (let b = 0; b < blocks; b++) {
+    const order = (b % 2 === 0) === startWithLie ? "lie" : "truth";
+    // 2 of one kind + 1 of the other, alternating which kind gets 2
+    const kinds = shuffled(b % 2 ? ["yes", "no", "no"] : ["yes", "yes", "no"]);
+    for (const k of kinds) {
+      const q = k === "yes" ? yes[yi++ % yes.length] : no[ni++ % no.length];
+      items.push({ q, order, block: b });
+    }
+  }
+  // Never the same question twice in a row (swap within the block if needed).
+  for (let i = 1; i < items.length; i++) {
+    if (items[i].q.id !== items[i - 1].q.id) continue;
+    const j = items.findIndex((x, k) => k > i && x.block === items[i].block && x.q.id !== items[i - 1].q.id);
+    if (j > 0) [items[i], items[j]] = [items[j], items[i]];
+  }
+  return items;
+}
+
 // ---------------------------------------------------------------- per-answer measurements
 // A dozen measurements per answer: few enough that 12 warm-up answers can say something.
 // `lieDir` is what research expects when lying (+1 more, -1 less, 0 no expectation);

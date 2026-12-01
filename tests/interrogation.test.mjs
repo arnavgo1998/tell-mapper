@@ -5,7 +5,7 @@
 // flip the answer, and some players lie on almost every answer.
 import assert from "node:assert/strict";
 import {
-  DECK, ANSWER_FEATURES, calibrationPlan, CopMemory, Round,
+  DECK, ANSWER_FEATURES, calibrationPlan, practicePlan, CopMemory, Round,
 } from "../web/interrogation.js";
 
 let seed = 11;
@@ -23,6 +23,23 @@ for (const card of DECK) {
 // …and never the same question twice in a row (checked over many shuffles).
 for (let t = 0; t < 500; t++) {
   const plan = calibrationPlan(DECK[t % DECK.length], 12, rand);
+  for (let i = 1; i < plan.length; i++) assert.notEqual(plan[i].q.id, plan[i - 1].q.id, "no back-to-back repeats");
+}
+
+// 1b. The practice round: 6 lies and 6 truths in alternating blocks of 3; each lie block mixes
+//     yes- and no-answers (so lying isn't just "say NO"); no question twice in a row.
+for (let t = 0; t < 600; t++) {
+  const card = DECK[t % DECK.length];
+  const plan = practicePlan(card, 4, rand);
+  assert.equal(plan.length, 12);
+  assert.equal(plan.filter((p) => p.order === "lie").length, 6);
+  for (let b = 0; b < 4; b++) {
+    const block = plan.slice(b * 3, b * 3 + 3);
+    assert.ok(block.every((p) => p.order === block[0].order), "one order per block");
+    if (b) assert.notEqual(block[0].order, plan[(b - 1) * 3].order, "blocks alternate");
+    const yesCount = block.filter((p) => p.q.test(card)).length;
+    assert.ok(yesCount >= 1 && yesCount <= 2, "each block mixes yes- and no-answers");
+  }
   for (let i = 1; i < plan.length; i++) assert.notEqual(plan[i].q.id, plan[i - 1].q.id, "no back-to-back repeats");
 }
 
@@ -46,9 +63,9 @@ function player({ tell = null, d = 0, drift = false, warmupFlip = false } = {}) 
 // One game through the same code the app runs (CopMemory + Round).
 function playGame(face, lieChance, rounds = 3) {
   const sample = DECK[Math.floor(rand() * DECK.length)];
-  const mem = new CopMemory();
-  // The warm-up has a relief window too (the pause after the cop's "Noted.").
-  mem.learnWarmup(calibrationPlan(sample, 12, rand).map(({ order }) => { const f = face(order === "lie", true); return { f: { ...f.main, ...f.post }, lie: order === "lie" ? 1 : 0 }; }));
+  const mem = new CopMemory({ warmupLatency: false });   // as in the app
+  // The practice round (blocks of 3) has a relief window too (the pause after the cop's "Noted.").
+  mem.learnWarmup(practicePlan(sample, 4, rand).map(({ order }) => { const f = face(order === "lie", true); return { f: { ...f.main, ...f.post }, lie: order === "lie" ? 1 : 0 }; }));
   const out = { won: 0, calls: 0, falseCalls: 0, lies: 0, caught: 0, flips: 0, late: 0, reasks: 0 };
   for (let r = 0; r < rounds; r++) {
     const secret = Math.floor(rand() * DECK.length);
@@ -72,7 +89,7 @@ function playGame(face, lieChance, rounds = 3) {
   return out;
 }
 
-function tally(label, makeFace, lieChance, games = 200) {
+function tally(label, makeFace, lieChance, games = 400) {
   const t = { won: 0, calls: 0, falseCalls: 0, lies: 0, caught: 0, flips: 0, late: 0, reasks: 0, rounds: 0 };
   for (let g = 0; g < games; g++) {
     const o = playGame(makeFace(), lieChance);

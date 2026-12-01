@@ -11,7 +11,7 @@ import {
   demoSession, traces, framesToCSV, describeBlend,
 } from "./analysis.js";
 import {
-  DECK, calibrationPlan, answerFeatures, afterFeatures, CopMemory, Round, QUESTIONS_PER_ROUND,
+  DECK, practicePlan, PRACTICE_BLOCK, answerFeatures, afterFeatures, CopMemory, Round, QUESTIONS_PER_ROUND,
 } from "./interrogation.js";
 import { cardSVG, catSVG, pistolSVG } from "./art.js";
 
@@ -1082,13 +1082,11 @@ const roundAll = (f) => Object.fromEntries(Object.entries(f).map(([k, v]) => [k,
 // Baseline for "face change": your face just before this question, if we caught enough of it.
 const baseFor = (pre, fallback) => (pre && pre.length >= 10 ? baselineFrom(pre) : fallback);
 const WARMUP_QS = 12;
-const WARMUP_MAX = 18;       // extra practice questions if the mix is too one-sided
-const WARMUP_MIN_EACH = 4;   // lies and truths he needs to see before the real rounds
 const AFTER_TAP_MS = 600;   // keep watching your face briefly after you answer
 const RELIEF_MS = 1300;     // after "I believe you": watch for the relief smirk / blink rebound
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
-const COP_WARMUP_OPEN = "Practice round. I can see this card, so I'll know when you lie. Lie whenever you like. I'm studying you.";
+const COP_WARMUP_OPEN = "Practice round. I can see this card. I'll tell you when to lie and when to tell the truth, 3 questions at a time. I'm studying you.";
 const COP_WARMUP_LIE = ["A lie. Noted.", "Lie! Writing that down.", "Fibber. Interesting…", "That's a lie. I see how you do it."];
 const COP_WARMUP_TRUE = ["True. Noted.", "Mm-hm. Honest.", "That's true.", "Correct. Go on."];
 const COP_ROUND_OPEN = ["Alright, wise guy. What's the card?", "Let's try this again.", "Last chance to come clean."];
@@ -1165,13 +1163,13 @@ async function squirt() {
 let askToken = 0;
 // order/say: warm-up only — the note says TRUTH or LIE and exactly what to answer,
 // so nobody has to flip the answer in their head (that flipping made warm-up lies slow).
-function ask(q, { order = null, say = null, again = false } = {}) {
+function ask(q, { order = null, say = null, step = null, again = false } = {}) {
   const my = ++askToken;
   return new Promise((resolve) => {
     const yes = $("btn-yes"), no = $("btn-no"), note = $("order");
     yes.disabled = no.disabled = true;
     if (order) {
-      note.innerHTML = `${order === "lie" ? "LIE" : "TRUTH"}${say == null ? "" : `<small>say ${say ? "YES" : "NO"}</small>`}`;
+      note.innerHTML = `${order === "lie" ? "LIE" : "TRUTH"}${say != null ? `<small>say ${say ? "YES" : "NO"}</small>` : step ? `<small>${step}</small>` : ""}`;
       note.className = "order " + order;
       note.hidden = false;
     } else note.hidden = true;
@@ -1206,7 +1204,7 @@ function ask(q, { order = null, say = null, again = false } = {}) {
       };
       yes.onclick = () => done(true);
       no.onclick = () => done(false);
-    }, order ? 1100 : 500);
+    }, order && say != null ? 1100 : 500);
   });
 }
 
@@ -1227,7 +1225,9 @@ function enterInterroScreen(tag, card) {
 async function startInterrogation() {
   Sfx.play("click");
   const I = state.interro = {
-    alive: true, mem: new CopMemory(), base: null, round: 0, sprays: 0,
+    // Practice lies are told on instruction, which slows people down in a way real lies
+  // don't, so he learns your face from practice but your hesitation only from real rounds.
+    alive: true, mem: new CopMemory({ warmupLatency: false }), base: null, round: 0, sprays: 0,
     escapes: 0, calls: { right: 0, wrong: 0 }, lies: { told: 0, caught: 0 }, answers: [], current: null,
     score: { you: 0, cop: 0 },
   };
@@ -1236,36 +1236,31 @@ async function startInterrogation() {
   copSay(COP_WARMUP_OPEN);
   await wait(2800);
 
-  // Practice round: the card is visible, so the cop knows which answers are lies. You lie
-  // whenever YOU choose (no notes), so your practice lies look like your real ones.
+  // Practice round in blocks: LIE on the next 3, TRUTH on the next 3 (6 of each). The card
+  // is visible, so the truth of each answer comes from the card even if you slip up.
   const raw = [], allFrames = [];
-  // Normally 12 questions; it keeps going (up to WARMUP_MAX) until he has seen at least
-  // WARMUP_MIN_EACH lies AND truths, because he can't learn your tells from one side only.
-  const plan = calibrationPlan(sample, WARMUP_MAX);
+  const plan = practicePlan(sample);
   let lies = 0;
   for (let i = 0; i < plan.length; i++) {
     if (state.interro !== I) return; // quit
-    const truths = i - lies;
-    if (i >= WARMUP_QS && lies >= WARMUP_MIN_EACH && truths >= WARMUP_MIN_EACH) break;
-    if (i === WARMUP_QS) copSay(lies < WARMUP_MIN_EACH ? "A few more. I still haven't seen you lie enough." : "A few more. Tell me the truth this time, I need to see it.");
-    $("iq-tag").textContent = i < WARMUP_QS
-      ? `Practice ${i + 1} of ${WARMUP_QS} · ${lies} ${lies === 1 ? "lie" : "lies"}, ${truths} ${truths === 1 ? "truth" : "truths"}`
-      : `Practice: extra time · ${lies} ${lies === 1 ? "lie" : "lies"}, ${truths} ${truths === 1 ? "truth" : "truths"}`;
-    const { q } = plan[i];
+    const { q, order } = plan[i];
+    const inBlock = i % PRACTICE_BLOCK;
+    if (inBlock === 0) {
+      copSay(order === "lie" ? "Now LIE to me. The next 3 questions." : "Now tell me the TRUTH. The next 3 questions.");
+      Sfx.play("blip");
+    }
+    $("iq-tag").textContent = `Practice ${i + 1} of ${plan.length}`;
     const truth = q.test(sample);
-    const r = await ask(q);
+    const r = await ask(q, { order, step: `${inBlock + 1} of ${PRACTICE_BLOCK}` });
     allFrames.push(...r.frames);
     // The pause before this question was the relief window of the previous answer.
     if (raw.length) raw[raw.length - 1].post = r.pre;
     const lie = r.ans !== truth ? 1 : 0;
     lies += lie;
     raw.push({ r, lie });
-    glog("warmup-answer", { i: i + 1, q: q.id, ans: r.ans, lie, latencyMs: Math.round(r.latency), frames: r.frames.length, fps: fpsOf(r.frames), snaps: r.snaps.length });
-    // Nudge towards a useful mix: he needs some lies AND some truths to learn from.
-    const asked = i + 1;
-    if (asked >= 4 && lies < Math.min(WARMUP_MIN_EACH, Math.ceil(asked / 3))) copSay("Come on, lie to me a little. I need to see it.");
-    else if (asked >= 4 && asked - lies < Math.min(WARMUP_MIN_EACH, Math.ceil(asked / 3))) copSay("Tell me the truth sometimes too. I need both.");
-    else copSay(pick(lie ? COP_WARMUP_LIE : COP_WARMUP_TRUE));
+    glog("warmup-answer", { i: i + 1, q: q.id, order, ans: r.ans, lie, followed: (order === "lie") === !!lie,
+      latencyMs: Math.round(r.latency), frames: r.frames.length, fps: fpsOf(r.frames), snaps: r.snaps.length });
+    if (inBlock < PRACTICE_BLOCK - 1) copSay(pick(lie ? COP_WARMUP_LIE : COP_WARMUP_TRUE));
   }
   raw[raw.length - 1].post = await watchFace(RELIEF_MS);
   I.base = baselineFrom(allFrames);
