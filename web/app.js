@@ -81,7 +81,7 @@ const state = {
 };
 
 // ---------------------------------------------------------------- screens
-const SCREENS = ["intro", "setup", "calib", "round", "analysing", "results", "interro", "pick", "reveal", "case"];
+const SCREENS = ["intro", "setup", "calib", "round", "analysing", "results", "onboard", "interro", "pick", "reveal", "case"];
 function show(name) {
   for (const s of SCREENS) $("screen-" + s).hidden = s !== name;
   window.scrollTo(0, 0);
@@ -471,7 +471,12 @@ function initIntro() {
   } else {
     line.textContent = "Camera mode. Open the Tell Mapper iPhone app for full Face ID sensor power.";
   }
-  $("btn-interro").addEventListener("click", () => startSession("interro"));
+  $("btn-interro").addEventListener("click", () => {
+    // First time: a short walkthrough, then the game.
+    if (!onboarded()) showOnboarding(() => startSession("interro"));
+    else startSession("interro");
+  });
+  $("btn-howto").addEventListener("click", () => { Sfx.play("click"); showOnboarding(() => show("intro")); });
   $("btn-start").addEventListener("click", () => startSession("poker"));
   $("btn-demo").addEventListener("click", () => {
     Sfx.play("click");
@@ -1071,6 +1076,58 @@ $("btn-csv").addEventListener("click", () => {
   setTimeout(() => URL.revokeObjectURL(url), 4000);
 });
 
+// ---------------------------------------------------------------- raw face recording
+// Every answer's full sensor stream (all 51 face measurements + head pose + phone twist, 60/s),
+// from just before the question to just after the answer, with whether it was a lie. One file
+// per game on the phone (Documents/raw/), for finding real tells offline. Numbers only.
+// Frame = [ms since the question appeared, 51 × face value×1000, 6 × pose×100, twist×1000 | null].
+function compactFrames(frames, t0) {
+  return frames.map((f) => [Math.round(f.t - t0), ...f.b.map((v) => Math.round(v * 1000)),
+    ...(f.pose || [0, 0, 0, 0, 0, 0]).map((v) => Math.round(v * 100)), f.rot != null ? Math.round(f.rot * 1000) : null]);
+}
+function rawRecord(I, rec, { pre = [], during = [], post = [] } = {}) {
+  if (!I?.rawFile || !nativeBridge) return;
+  const t0 = during[0]?.t ?? pre[pre.length - 1]?.t ?? 0;
+  const line = JSON.stringify({ ...rec, pre: compactFrames(pre, t0), during: compactFrames(during, t0), post: compactFrames(post, t0) });
+  try { nativeBridge.postMessage({ cmd: "raw", file: I.rawFile, text: line }); } catch { /* never break the game */ }
+}
+
+// ---------------------------------------------------------------- first-time walkthrough
+// Four short screens the first time someone plays (and from "How to play" on the start screen).
+const OB_KEY = "tm-onboarded";
+const onboarded = () => { try { return localStorage.getItem(OB_KEY) === "1"; } catch { return false; } };
+const OB_STEPS = [
+  { title: "Pick a fruit. In your head.", text: "Choose one of 12 fruits and keep it secret. Don't tap it, don't say it. The cop has to work it out.",
+    art: () => ["strawberry", "banana", "grapes", "pineapple"].map((id) => `<div class="pcard">${fruitSVG(DECK.find((f) => f.id === id))}</div>`).join("") },
+  { title: "Answer YES or NO. Out loud.", text: "He asks simple questions like \"Is it red?\". Tell the truth or lie, your choice. Mix it up to keep him guessing.",
+    art: () => `<div class="ob-yn"><span class="btn yes">YES</span><span class="btn no">NO</span></div>`, eye: true },
+  { title: "He's watching your face.", text: "Officer Snoop reads your face and catches contradictions. When he thinks you lied: LIAR! and Mr. Whiskers gets squirted.",
+    art: () => `<div class="ob-cat">${catSVG(1, true)}</div>` },
+  { title: "Practice first. Then score.", text: "First a practice round: a note tells you when to LIE and when to tell the TRUTH, 3 questions at a time. Then the real thing: every lie he catches scores for him, every lie that slips by scores for you.",
+    art: () => `<div class="order lie ob-note">LIE<small>1 of 3</small></div>` },
+];
+function showOnboarding(done) {
+  let i = 0;
+  show("onboard");
+  const paint = () => {
+    const st = OB_STEPS[i];
+    $("ob-title").textContent = st.title;
+    $("ob-text").textContent = st.text;
+    $("ob-art").innerHTML = st.art();
+    $("ob-art").hidden = false;
+    document.querySelector(".ob-eye").hidden = !st.eye;
+    $("ob-dots").innerHTML = OB_STEPS.map((_, k) => `<i class="${k === i ? "on" : ""}"></i>`).join("");
+    $("btn-ob-next").textContent = i === OB_STEPS.length - 1 ? "Got it. Let's play" : "Next";
+  };
+  const finish = () => {
+    try { localStorage.setItem(OB_KEY, "1"); } catch { /* private mode */ }
+    done();
+  };
+  $("btn-ob-next").onclick = () => { Sfx.play("click"); if (++i < OB_STEPS.length) paint(); else finish(); };
+  $("btn-ob-skip").onclick = () => { Sfx.play("click"); finish(); };
+  paint();
+}
+
 // ---------------------------------------------------------------- interrogation: cop + cat
 // Practice (12 known truths/lies about a visible fruit) teaches the cop your tells.
 // Then 3 rounds: you hold a fruit in your head, he asks 8 yes/no questions, and every
@@ -1230,6 +1287,7 @@ async function startInterrogation() {
     alive: true, mem: new CopMemory({ warmupLatency: false }), base: null, round: 0, sprays: 0,
     escapes: 0, calls: { right: 0, wrong: 0 }, lies: { told: 0, caught: 0 }, answers: [], current: null,
     score: { you: 0, cop: 0 },
+    rawFile: `game-${new Date().toISOString().replace(/[:.]/g, "-")}`,
   };
   const sample = pick(PRACTICE_FRUITS);
   enterInterroScreen("Warm-up", sample);
@@ -1263,6 +1321,8 @@ async function startInterrogation() {
     if (inBlock < PRACTICE_BLOCK - 1) copSay(pick(lie ? COP_WARMUP_LIE : COP_WARMUP_TRUE));
   }
   raw[raw.length - 1].post = await watchFace(RELIEF_MS);
+  raw.forEach(({ r, lie, post }, k) => rawRecord(I, { phase: "practice", i: k + 1, q: plan[k].q.id, order: plan[k].order,
+    ans: r.ans, lie, latencyMs: Math.round(r.latency), fruit: sample.id }, { pre: r.pre, during: r.frames, post: post || [] }));
   I.base = baselineFrom(allFrames);
   const warm = raw.map(({ r, lie, post }) => ({
     f: { ...answerFeatures(r.frames, r.latency, baseFor(r.pre, I.base)), ...(afterFeatures(post || [], r.frames) || {}) }, lie,
@@ -1309,7 +1369,7 @@ async function runRound() {
     const r = await ask(q, { again: reaskOf != null });
     const fRaw = answerFeatures(r.frames, r.latency, baseFor(r.pre, I.base));
     const e = round.hear(q, r.ans, fRaw, reaskOf);
-    Object.assign(e, { latency: r.latency, snaps: r.snaps, round: I.round });
+    Object.assign(e, { latency: r.latency, snaps: r.snaps, round: I.round, rawFrames: { pre: r.pre, during: r.frames, post: [] } });
     const logAnswer = (extra = {}) => glog("round-answer", { round: I.round, i, q: q.id, reaskOf, ans: r.ans, latencyMs: Math.round(r.latency),
       pFace: r2(e.pFace), p: r2(e.p), called: e.called, flip: e.flip, late: e.late, frames: r.frames.length, fps: fpsOf(r.frames),
       snaps: r.snaps.length, lieRate: r2(I.mem.lieRate), f: roundAll(e.f), raw: roundAll(fRaw), ...extra });
@@ -1322,6 +1382,7 @@ async function runRound() {
     copSay(e.suspicious ? pick(e.why?.kind === "logic" ? COP_DOESNT_ADD_UP : COP_SUSPECT) : pick(COP_BELIEVE));
     if (e.suspicious) setMood("squint");
     const post = await watchFace(RELIEF_MS);
+    e.rawFrames.post = post;
     const postRaw = afterFeatures(post, r.frames);
     const late = round.after(e, postRaw);
     logAnswer({ post: postRaw && roundAll(postRaw), why: e.why, suspicious: e.suspicious });
@@ -1381,6 +1442,11 @@ async function revealRound(secretIdx) {
   const { round, log, guess } = I.current;
   // Now we know the truth of every answer this round (the cop learns from it, too).
   const { lies, caught, slipped, falseCalls, points } = round.reveal(secretIdx);
+  log.forEach((e, k) => {
+    rawRecord(I, { phase: "round", round: I.round, i: k + 1, q: e.q.id, reask: e.reaskOf != null, ans: e.ans, lie: e.lie ? 1 : 0,
+      latencyMs: Math.round(e.latency), called: e.called, flip: e.flip, late: e.late, pFace: r2(e.pFace), fruit: secret.id }, e.rawFrames || {});
+    delete e.rawFrames; // free the memory once saved
+  });
   I.score.you += points.you;
   I.score.cop += points.cop;
   I.lies.told += lies;

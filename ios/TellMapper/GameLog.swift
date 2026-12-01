@@ -33,6 +33,36 @@ final class GameLog {
         write(line)
     }
 
+    /// Raw face data for analysis: one file per game in Documents/raw/, one JSON line per answer.
+    /// Numbers only (face measurements and head pose), never pictures. Keeps the newest 40 games.
+    func writeRaw(file: String, _ line: String) {
+        let safe = file.filter { $0.isLetter || $0.isNumber || $0 == "-" }
+        guard !safe.isEmpty else { return }
+        queue.async {
+            let fm = FileManager.default
+            let docs = fm.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            let dir = docs.appendingPathComponent("raw", isDirectory: true)
+            try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+            let url = dir.appendingPathComponent(safe + ".jsonl")
+            if !fm.fileExists(atPath: url.path),
+               let files = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.contentModificationDateKey]),
+               files.count >= 40 {
+                let oldest = files.sorted {
+                    let a = (try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+                    let b = (try? $1.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+                    return a < b
+                }.first
+                if let oldest { try? fm.removeItem(at: oldest) }
+            }
+            guard let data = (line + "\n").data(using: .utf8) else { return }
+            if let h = try? FileHandle(forWritingTo: url) {
+                h.seekToEndOfFile(); h.write(data); try? h.close()
+            } else {
+                try? data.write(to: url)
+            }
+        }
+    }
+
     /// A ready-made JSON line (from the page).
     func write(_ line: String) {
         print("[TellMapper]", line)

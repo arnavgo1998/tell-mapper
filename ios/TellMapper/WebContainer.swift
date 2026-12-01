@@ -70,6 +70,8 @@ struct WebContainer: UIViewRepresentable {
                 UIApplication.shared.isIdleTimerDisabled = false
             case "log":
                 GameLog.shared.write((body["text"] as? String) ?? "")
+            case "raw":
+                GameLog.shared.writeRaw(file: (body["file"] as? String) ?? "", (body["text"] as? String) ?? "")
             case "rec":
                 tracker.recording = (body["on"] as? Bool) ?? false
             case "haptic":

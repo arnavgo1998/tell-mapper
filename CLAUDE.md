@@ -54,6 +54,7 @@ The simulator can't do face tracking. Test on a real iPhone X or newer, not an S
   node tests/interrogation.test.mjs
   ```
 - The interrogation mode (cop + cat) lives in `web/interrogation.js` (logic, no DOM) and the "interrogation" section of `web/app.js` (screens). Its balance (8 questions, "LIAR!" at 60%, face veto 0.35) was chosen by replaying real games from the phone's game log (`Documents/tellmapper-log.jsonl`, copy it off with `xcrun devicectl device copy from …`); the simulated players in `tests/interrogation.test.mjs` are a safety check, not a prediction. Re-run them after changing the detector.
+- Raw face data: every answer's full sensor stream (51 face values + head pose + phone twist, 60/s, from before the question to after the answer, with its truth label) is saved per game in `Documents/raw/game-<time>.jsonl` (newest 40 games). Frame = `[ms since question, 51 × value×1000, 6 × pose×100, twist×1000]`. Copy with `xcrun devicectl device copy from … --source Documents/raw/<file>`; list with `xcrun devicectl device info files … --domain-type appDataContainer`. Use it to look for real tells (validate across games, not within one).
 - The app sends small camera pictures (`TellMapperNative.snap`) while a face stage is on screen (`cmd: rec`). They feed the live preview and the replays, live only in memory, and are never exported.
 
 ## Art (for whoever polishes the graphics)
