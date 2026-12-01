@@ -102,6 +102,10 @@ export const ANSWER_FEATURES = [
   { key: "gazeOff", floor: 0.02, phrase: "Your eyes wander off", opposite: "You stare dead ahead" },
   { key: "headMove", floor: 1.5, phrase: "Your head moves more", opposite: "Your head goes still" },
   { key: "energy", floor: 0.04, phrase: "Your whole face gets busier", opposite: "Your face freezes" },
+  // The first 0.6 s after the question: upper lip, dimples, nose and lower lip, compared with the
+  // face just before it. Found in the owner's raw sensor data (Dec 2026): it goes still when
+  // they are about to lie, in practice and real rounds, in both recorded games. Gentle prior.
+  { key: "mouthFreeze", floor: 0.01, phrase: "Your mouth jumps into action", opposite: "Your mouth freezes for a split second", prior: -0.3 },
   // The phone's motion sensor: how much your hand wobbles while you answer (iPhone app only).
   { key: "fidget", floor: 0.03, phrase: "Your hand fidgets (the phone wobbles)", opposite: "Your hand goes dead still" },
   // Measured in the 1.3 s AFTER the cop says he believes you (only for believed answers).
@@ -121,8 +125,21 @@ const blinkRate = (frames) => {
 };
 const smileOf = (b) => pair(b, "mouthSmile");
 
+const FREEZE_GROUP = ["mouthUpperUpLeft", "mouthUpperUpRight", "mouthDimpleLeft", "mouthDimpleRight", "noseSneerLeft", "noseSneerRight", "mouthShrugLower"].map((n) => IDX[n]);
+export const FREEZE_MS = 600;
+
 export function answerFeatures(frames, latencyMs, base) {
   const out = { latency: Math.log(Math.max(150, latencyMs) / 1000) };
+  // Mouth freeze: movement of the mouth/nose group in the first FREEZE_MS after the question,
+  // relative to the face just before it (base). Lower = stiller.
+  if (base && frames.length >= 5) {
+    const early = frames.filter((f) => f.t - frames[0].t < FREEZE_MS);
+    if (early.length >= 3) {
+      let s = 0;
+      for (const f of early) for (const k of FREEZE_GROUP) s += f.b[k] - base[k];
+      out.mouthFreeze = s / (early.length * FREEZE_GROUP.length);
+    }
+  }
   const rots = frames.map((f) => f.rot).filter((v) => v != null && Number.isFinite(v));
   if (rots.length >= 5) out.fidget = rots.reduce((s, v) => s + v, 0) / rots.length;
   const n = frames.length;
