@@ -51,7 +51,21 @@ The simulator can't do face tracking. Test on a real iPhone X or newer, not an S
 - To run the statistics tests:
   ```bash
   node tests/analysis.test.mjs
+  node tests/interrogation.test.mjs
   ```
+- The interrogation mode (cop + cat) lives in `web/interrogation.js` (logic, no DOM) and the "interrogation" section of `web/app.js` (screens). Its balance (8 questions, "LIAR!" at 50%) was tuned with the simulated players in `tests/interrogation.test.mjs`; re-run them after changing the detector.
+- The app sends small camera pictures (`TellMapperNative.snap`) while a face stage is on screen (`cmd: rec`). They feed the live preview and the replays, live only in memory, and are never exported.
+
+## Art (for whoever polishes the graphics)
+
+All drawn art lives in `web/art.js` as functions returning SVG strings. The game only calls these, so they can be redrawn freely (hand-written SVG, or swap in image files) as long as the signatures and states stay the same:
+
+- `cardSVG(card)` — a full card face, viewBox 100×140, shown from ~85 px wide (pick grid) up to ~150 px. `card` is `{ r: "J"|"Q"|"K", s: "♥"|"♦"|"♣"|"♠" }`. All 12 must be distinguishable at 85 px: rank (King: crown + beard; Queen: crown + long hair; Jack: feathered cap, young) and suit (♥ crimson + rose, ♦ orange + diamond lattice + sceptre, ♣ black + emerald + clover, ♠ black + silver + sword). Red suits use red ink, black suits true black, never blue.
+- `catSVG(level, shock)` — Mr. Whiskers, viewBox 124×112, shown ~104 px wide. `level` 0 dry and smug · 1 damp and annoyed · 2 soaked (slicked fur, puddle) · 3 drenched (towel on head). `shock = true` is the instant the water hits (fur puffs, eyes huge). Elements with class `drip` / `splash` are animated by `web/styles.css`.
+- `pistolSVG()` — the water pistol pointing left, viewBox 70×48.
+- Gradient/clip ids must be unique per call (use the `nid()` helper): the same art appears many times on one page.
+- Style: the game is a chunky cartoon game show (cobalt background, ink outlines, hard offset shadows). Fonts: Bungee (display), Rubik (body).
+- Preview everything at phone size by serving `web/` (`python3 -m http.server`) and opening a scratch page that imports `art.js`; check the 12-card pick grid at 430 px wide.
 
 ## Things to verify on the first device run (not testable in the cloud)
 

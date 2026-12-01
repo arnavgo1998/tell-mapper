@@ -1,8 +1,10 @@
 # Tell Mapper
 
-Bluff at your phone. Snoop, a suspicious cartoon eyeball, watches your face and works out your poker tells.
+Lie to Officer Snoop, a suspicious cartoon eyeball in a police cap. He reads your face, and every time he catches you lying, Mr. Whiskers the cat gets squirted with a water pistol.
 
-You peek at two cards: sometimes aces, sometimes trash. Either way you yell *"I've got a monster!"*. After 12–30 hands you get a **rap sheet**: a poker-face score, a mugshot showing where your face leaks, and a ranked list of tells with nicknames like *The Lip Zipper* and *The Puppy Brows*.
+**Interrogation (main mode).** A 12-question warm-up about a card you can both see, with a secret note telling you when to lie, teaches the cop your lying face and your hesitation. Then 3 rounds: pick one of 12 court cards in your head, answer 8 yes/no questions (lie whenever you like), and watch the cop call "LIAR!". He seals his guess before you reveal your card, so he can't cheat, and each reveal teaches him more. The cop's brain is in `web/interrogation.js`. It combines a per-player lie detector (face, answer timing and hand fidget from the phone's motion sensor, each judged against your recent normal) with logic (contradictions), learns how often you lie, picks the question that narrows the cards down fastest, re-asks answers he doubts (a flip-flop is an automatic "LIAR!"), and keeps watching after "I believe you" for a relief smirk or a burst of blinking.
+
+**Bluff poker (second mode).** You peek at two cards: sometimes aces, sometimes trash. Either way you yell *"I fold!"*, so folding aces is the lie. After 12–30 hands you get a **rap sheet**: a poker-face score, a mugshot showing where your face leaks, and a ranked list of tells with nicknames like *The Lip Zipper* and *The Puppy Brows*.
 
 ## Two ways to play
 
@@ -35,7 +37,7 @@ web/                 the game (static site, deployed to Vercel)
   models/            MediaPipe face model (browser fallback)
 ios/TellMapper/      the iPhone app: ARKit sensor + web view
 project.yml          Xcode project definition (XcodeGen)
-tests/               node tests/analysis.test.mjs
+tests/               node tests/analysis.test.mjs · node tests/interrogation.test.mjs
 vercel.json          serves web/ as a static site
 ```
 
@@ -49,6 +51,7 @@ vercel.json          serves web/ as a static site
 
 ```bash
 node tests/analysis.test.mjs
+node tests/interrogation.test.mjs   # simulated players vs the cop
 ```
 
 It checks two things: that a planted tell is detected, and that tell-free data isn't flagged as having tells.

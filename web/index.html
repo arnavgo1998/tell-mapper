@@ -26,15 +26,24 @@
           <span class="row alt">MAPPER</span>
         </h1>
         <span class="sticker s1">No poker faces allowed</span>
-        <p class="lede">Bluff at your phone. Snoop the eyeball studies your face and rats out every tell.</p>
+        <p class="lede">Lie to Officer Snoop. He reads your face, and every time he catches you, Mr. Whiskers gets squirted.</p>
       </header>
 
       <div class="how-cards">
-        <div class="how-card c1"><span class="num">1</span><b>Act natural</b><span>15 seconds of resting face so Snoop learns your normal.</span></div>
-        <div class="how-card c2"><span class="num">2</span><b>Lie a lot</b><span>Peek at two cards. Aces or trash, you always yell <q>I've got a monster!</q></span></div>
-        <div class="how-card c3"><span class="num">3</span><b>Get busted</b><span>Your rap sheet: every tell, ranked, with a poker-face score.</span></div>
+        <div class="how-card c1"><span class="num">1</span><b>Warm up</b><span>12 questions about a card you can both see. A secret note tells you when to lie. Snoop learns your lying face.</span></div>
+        <div class="how-card c2"><span class="num">2</span><b>Lie to the cop</b><span>Pick a card in your head. He gets 8 yes/no questions. Lie whenever you like. Say your answers out loud.</span></div>
+        <div class="how-card c3"><span class="num">3</span><b>Save the cat</b><span>Every <q>LIAR!</q> gets Mr. Whiskers the cat squirted. Keep him dry and escape all 3 rounds.</span></div>
       </div>
 
+      <p id="sensor-line" class="sensor-line"></p>
+
+      <div class="actions">
+        <button id="btn-interro" class="btn primary" type="button">Face the cop</button>
+      </div>
+
+      <details class="panel alt-mode">
+        <summary>Or play bluff poker</summary>
+        <p>Peek at two cards. Aces or trash, you always yell <q>I fold!</q> Snoop hunts for your tells over many hands.</p>
       <div class="field">
         <span class="label">How many hands?</span>
         <div class="chips" role="radiogroup" aria-label="Hands to play">
@@ -44,12 +53,11 @@
         </div>
       </div>
 
-      <p id="sensor-line" class="sensor-line"></p>
-
       <div class="actions">
-        <button id="btn-start" class="btn primary" type="button">Take a seat</button>
+        <button id="btn-start" class="btn secondary" type="button">Take a seat at the poker table</button>
         <button id="btn-demo" class="btn secondary" type="button">Show me a busted demo player</button>
       </div>
+      </details>
       <p id="intro-status" class="status" role="status"></p>
       <p class="fine">Everything stays on your phone. Snoop is nosy, not a snitch to the internet.</p>
     </section>
@@ -91,13 +99,17 @@
         <div class="bubble" id="quip">Show me that poker face.</div>
       </div>
       <div class="table">
-        <div class="hand" id="hand">
-          <div class="card back" id="card1"></div>
-          <div class="card back" id="card2"></div>
-        </div>
-        <div class="say" id="say" hidden>
-          <span class="say-pre">Look at Snoop and yell</span>
-          <span class="say-line">I'VE GOT A MONSTER!</span>
+        <!-- Cards and the yell line share one spot so your eyes never move between them.
+             Eye movement inside the measured window would swamp the gaze sliders. -->
+        <div class="spot">
+          <div class="hand" id="hand">
+            <div class="card back" id="card1"></div>
+            <div class="card back" id="card2"></div>
+          </div>
+          <div class="say" id="say" hidden>
+            <span class="say-pre">Eyes right here. Yell</span>
+            <span class="say-line">I FOLD!</span>
+          </div>
         </div>
         <p class="prompt" id="prompt">Your cards are face down. Ready?</p>
         <div class="fuse"><div class="fuse-burn" id="bar-fill"></div></div>
@@ -137,7 +149,7 @@
           <div class="rs-verdict">
             <div class="score-ring">
               <span class="score" id="score">–</span>
-              <span class="score-label">poker face<br>score</span>
+              <span class="score-label" id="score-label">poker face<br>score</span>
             </div>
             <h2 id="verdict"></h2>
           </div>
@@ -147,8 +159,15 @@
         <div class="big-stamp" id="big-stamp" hidden></div>
       </article>
 
+      <section class="panel" id="replay-panel" hidden>
+        <h3 id="replay-title"></h3>
+        <p class="replay-what" id="replay-what"></p>
+        <div class="replay" id="replay"></div>
+        <p class="fine">Half speed, around the moment it was strongest. These pictures stay in this phone's memory and are wiped when you play again.</p>
+      </section>
+
       <section class="panel">
-        <h3>The charges</h3>
+        <h3 id="charges-title">The charges</h3>
         <ol id="tells" class="tells"></ol>
       </section>
 
@@ -170,6 +189,94 @@
         <button id="btn-again" class="btn primary" type="button">Rematch</button>
         <button id="btn-csv" class="btn secondary" type="button">Export the evidence</button>
         <button id="btn-copy" class="btn secondary" type="button">Copy rap sheet</button>
+      </div>
+    </section>
+
+    <!-- 7. INTERROGATION -->
+    <section hidden id="screen-interro" class="screen">
+      <div class="round-head">
+        <span class="mono iq-tag" id="iq-tag">Warm-up</span>
+        <button id="btn-iquit" class="link" type="button">Quit</button>
+      </div>
+      <div class="dealer">
+        <div class="cop">
+          <svg class="cop-cap" viewBox="0 0 120 60" aria-hidden="true">
+            <path d="M14 46 Q60 -6 106 46 Z" fill="#1f3fd1" stroke="#151018" stroke-width="5" stroke-linejoin="round"/>
+            <path d="M6 48 Q60 36 114 48 L110 58 Q60 48 10 58 Z" fill="#151018"/>
+            <path d="M60 14 l5 10 11 1 -8 7 3 11 -11 -6 -11 6 3 -11 -8 -7 11 -1 z" fill="#ffe14d" stroke="#151018" stroke-width="2"/>
+          </svg>
+          <div class="eye-slot" data-eye="cop"></div>
+        </div>
+        <div class="bubble" id="cop-say">Sit down.</div>
+      </div>
+      <div class="interro-table">
+        <div class="iq-card" id="iq-card"></div>
+        <div class="order" id="order" hidden></div>
+        <p class="question" id="question"></p>
+        <div class="yn">
+          <button id="btn-yes" class="btn yes" type="button" disabled>YES</button>
+          <button id="btn-no" class="btn no" type="button" disabled>NO</button>
+        </div>
+        <div class="liar-stamp" id="liar-stamp" hidden>LIAR!</div>
+      </div>
+      <div class="cat-row">
+        <div class="cat-pen" id="cat-pen" role="img" aria-label="Mr. Whiskers the cat">
+          <span class="cat" id="cat"></span>
+          <span class="stream" aria-hidden="true"></span>
+          <span class="pistol" id="pistol" aria-hidden="true"></span>
+        </div>
+        <div class="cat-info"><b>Mr. Whiskers</b><span id="cat-state">bone dry</span></div>
+        <div class="stage pip" id="stage-interro"></div>
+      </div>
+    </section>
+
+    <!-- 8. PICK A CARD -->
+    <section hidden id="screen-pick" class="screen center">
+      <h2 class="title-sticker" id="pick-title">Pick a card. In your head.</h2>
+      <p class="lede">Don't tap it. Don't say it. Just remember it. The cop gets 8 questions, and you can lie as much as you like.</p>
+      <div class="deck-grid" id="pick-grid"></div>
+      <div class="actions"><button id="btn-picked" class="btn primary" type="button">Got it. Bring in the cop</button></div>
+    </section>
+
+    <!-- 9. REVEAL -->
+    <section hidden id="screen-reveal" class="screen">
+      <h2 class="title-sticker" id="rv-title">The cop has sealed his guess</h2>
+      <div class="envelope" id="envelope"><span class="env-seal">✉️🔒</span><div class="env-card" id="env-card"></div></div>
+      <p class="lede" id="rv-lede">Now tap the card you really picked. Honestly. The cat is watching.</p>
+      <div class="deck-grid tappable" id="reveal-grid"></div>
+      <section class="panel" id="rv-evidence" hidden>
+        <h3>The evidence</h3>
+        <p class="rv-sum" id="rv-sum"></p>
+        <ol class="qa-list" id="rv-list"></ol>
+        <p class="fine">Bars show how long you took to answer.</p>
+      </section>
+      <div class="actions"><button id="btn-next-round" class="btn primary" type="button" hidden>Next round</button></div>
+    </section>
+
+    <!-- 10. CASE CLOSED -->
+    <section hidden id="screen-case" class="screen">
+      <article class="rapsheet">
+        <header class="rs-head"><span>Case closed</span><span class="mono" id="case-no2">Case #0000</span></header>
+        <div class="case-top">
+          <div class="case-big"><span id="case-escapes">0/3</span><small>rounds escaped</small></div>
+          <div class="case-cat"><span id="case-cat"></span><small id="case-cat-state">bone dry</small></div>
+        </div>
+        <h2 id="case-title"></h2>
+        <p class="rs-sub" id="case-sub"></p>
+      </article>
+      <section class="panel" id="case-replay-panel" hidden>
+        <h3 id="case-replay-title">Caught on camera</h3>
+        <div class="case-clip"><img id="case-clip-img" alt=""><span class="clip-time mono" id="case-clip-time"></span></div>
+        <p class="fine" id="case-replay-cap"></p>
+      </section>
+      <section class="panel">
+        <h3>Your tells</h3>
+        <ol class="tells" id="case-tells"></ol>
+        <p class="fine">Learned from every answer whose truth we know: the warm-up plus each round after you revealed your card.</p>
+      </section>
+      <div class="actions wrap">
+        <button id="btn-case-again" class="btn primary" type="button">Rematch</button>
+        <button id="btn-case-home" class="btn secondary" type="button">Home</button>
       </div>
     </section>
   </main>

@@ -10,6 +10,10 @@ import {
   BLEND_NAMES, analyse, baselineFrom, roundFeatures, poseFromMatrix,
   demoSession, traces, framesToCSV, describeBlend,
 } from "./analysis.js";
+import {
+  DECK, calibrationPlan, answerFeatures, afterFeatures, CopMemory, Round, QUESTIONS_PER_ROUND,
+} from "./interrogation.js";
+import { cardSVG, catSVG, pistolSVG } from "./art.js";
 
 const MP_VERSION = "0.10.14";
 const MP_BASE = `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${MP_VERSION}`;
@@ -17,7 +21,9 @@ const CALIB_MS = 15000;
 const PEEK_MS = 2500;   // cards visible
 const SAY_MS = 3000;    // yell the line
 const WINDOW_MS = PEEK_MS + SAY_MS;
-const GAZE_FLIP = 1;    // set to -1 if Snoop's pupil follows your head the wrong way
+const GAZE_FLIP = 1;
+const SNAP_EVERY_MS = 100;  // replay pictures: ~10 a second, during hands only
+const SNAP_WIDTH = 240;    // set to -1 if Snoop's pupil follows your head the wrong way
 
 const STRONG = [["A", "♠", "A", "♥"], ["K", "♦", "K", "♣"], ["Q", "♥", "Q", "♠"], ["A", "♥", "K", "♥"], ["A", "♣", "K", "♣"], ["J", "♠", "J", "♦"]];
 const WEAK = [["7", "♣", "2", "♦"], ["8", "♠", "3", "♥"], ["9", "♦", "2", "♣"], ["6", "♥", "2", "♠"], ["7", "♠", "3", "♦"], ["J", "♦", "3", "♣"], ["10", "♣", "4", "♥"]];
@@ -45,19 +51,37 @@ const nativeBridge = window.webkit?.messageHandlers?.tellmapper || null;
 const nativeInfo = window.TELLMAPPER_NATIVE || null;
 const IS_NATIVE = !!nativeBridge;
 
+// ---------------------------------------------------------------- game log
+// One JSON line per event, saved by the iPhone app to Documents/tellmapper-log.jsonl.
+// Numbers only (timings, scores, errors), never pictures. In a browser it stays in memory.
+const memLog = [];
+function glog(event, data = {}) {
+  const line = JSON.stringify({ ts: Date.now(), event, ...data });
+  if (memLog.push(line) > 2000) memLog.shift();
+  try { nativeBridge?.postMessage({ cmd: "log", text: line }); } catch { /* logging must never break the game */ }
+}
+window.addEventListener("error", (e) => glog("js-error", { message: String(e.message), where: `${e.filename}:${e.lineno}` }));
+window.addEventListener("unhandledrejection", (e) => glog("js-error", { message: String(e.reason?.message || e.reason) }));
+const r2 = (v) => (Number.isFinite(v) ? Math.round(v * 100) / 100 : null);
+// Frames per second the page actually received, from a list of frames with timestamps.
+const fpsOf = (frames) => (frames.length > 1 ? r2((frames.length - 1) / ((frames[frames.length - 1].t - frames[0].t) / 1000)) : 0);
+
 // ---------------------------------------------------------------- state
 const state = {
   rounds: 20,
   tracker: null,
   onFace: null,          // per-frame listener for the current screen
+  onSnap: null,          // camera-picture listener, only set while a hand is being played
   faceSeenAt: 0,
   lastPose: null,
   session: null,
   lastResult: null,
+  mode: "interro",       // "interro" (cop + cat) or "poker"
+  interro: null,
 };
 
 // ---------------------------------------------------------------- screens
-const SCREENS = ["intro", "setup", "calib", "round", "analysing", "results"];
+const SCREENS = ["intro", "setup", "calib", "round", "analysing", "results", "interro", "pick", "reveal", "case"];
 function show(name) {
   for (const s of SCREENS) $("screen-" + s).hidden = s !== name;
   window.scrollTo(0, 0);
@@ -131,6 +155,9 @@ const Sfx = (() => {
     buzzer: () => { tone(150, 0.35, { type: "sawtooth", vol: 0.08 }); tone(155, 0.35, { type: "sawtooth", vol: 0.08 }); },
     busted: () => { [0, 0.18, 0.36].forEach((d) => tone(880, 0.14, { type: "square", vol: 0.07, slide: 440, delay: d })); },
     fanfare: () => { [523, 659, 784, 1047].forEach((f, i) => tone(f, 0.22, { type: "triangle", vol: 0.09, delay: i * 0.11 })); },
+    siren: () => { [0, 0.22, 0.44].forEach((d, i) => tone(i % 2 ? 620 : 880, 0.2, { type: "square", vol: 0.06, delay: d })); },
+    spray: () => { noise(0.45, { freq: 3200, vol: 0.22 }); noise(0.3, { freq: 5200, vol: 0.12, delay: 0.1 }); },
+    meow: () => { tone(820, 0.32, { type: "sawtooth", vol: 0.05, slide: 420, delay: 0.25 }); tone(600, 0.25, { type: "triangle", vol: 0.06, slide: 900, delay: 0.25 }); },
   };
   return {
     ensure,
@@ -267,8 +294,9 @@ function createNativeTracker() {
     frame(f) {
       if (!cb) return;
       if (!f || !f.tracked) return cb(null);
-      cb({ t: f.t, b: f.b, pose: f.m ? poseFromMatrix(f.m) : null });
+      cb({ t: f.t, b: f.b, pose: f.m ? poseFromMatrix(f.m) : null, rot: f.r ?? null });
     },
+    snap(t, src) { if (cb) handleSnap({ t, src }); },
     error(msg) { toast(msg); $("intro-status").textContent = msg; },
   };
   return {
@@ -280,12 +308,24 @@ function createNativeTracker() {
       nativeBridge.postMessage({ cmd: "start" });
     },
     stop() { cb = null; nativeBridge.postMessage({ cmd: "stop" }); },
+    rec(on) { nativeBridge.postMessage({ cmd: "rec", on }); },
   };
 }
 
 function createCameraTracker() {
   const video = $("cam");
-  let landmarker = null, stream = null, raf = 0, cb = null;
+  let landmarker = null, stream = null, raf = 0, cb = null, recording = false, lastSnap = 0;
+  const snapCanvas = document.createElement("canvas");
+  // Small mirrored JPEG of the camera, same timestamp clock as the face frames.
+  const snap = (now) => {
+    const w = SNAP_WIDTH, h = Math.round((w * video.videoHeight) / (video.videoWidth || 1));
+    if (!h) return;
+    snapCanvas.width = w; snapCanvas.height = h;
+    const g = snapCanvas.getContext("2d");
+    g.setTransform(-1, 0, 0, 1, w, 0);
+    g.drawImage(video, 0, 0, w, h);
+    handleSnap({ t: now, src: snapCanvas.toDataURL("image/jpeg", 0.55) });
+  };
   return {
     name: "Front camera (MediaPipe)",
     usesVideo: true,
@@ -318,6 +358,7 @@ function createCameraTracker() {
         if (video.readyState < 2 || video.currentTime === lastTime) return;
         lastTime = video.currentTime;
         const now = performance.now();
+        if (recording && now - lastSnap >= SNAP_EVERY_MS) { lastSnap = now; snap(now); }
         const r = landmarker.detectForVideo(video, now);
         if (!r.faceBlendshapes?.length) return cb?.(null);
         const scores = {};
@@ -332,8 +373,18 @@ function createCameraTracker() {
       cb = null;
       stream?.getTracks().forEach((t) => t.stop());
       stream = null;
+      recording = false;
     },
+    rec(on) { recording = on; lastSnap = 0; },
   };
+}
+
+function handleSnap(s) {
+  state.onSnap?.(s);
+  for (const img of document.querySelectorAll(".stage .live-snap")) {
+    // Only the stage on screen. Ask the stage, not the img: the img stays hidden until it has a picture.
+    if (img.parentElement?.offsetParent) img.src = s.src;
+  }
 }
 
 function handleFrame(f) {
@@ -356,6 +407,9 @@ function mountStage(id) {
     stage.appendChild(tr.video);
     tr.video.play().catch(() => {});
   } else {
+    // Live picture from the phone's camera (sent ~15 times a second); the sketch shows until it arrives.
+    stage.insertAdjacentHTML("beforeend", `<img class="live-snap" alt="">`);
+    tr.rec?.(true);
     stage.insertAdjacentHTML("beforeend", `
       <svg class="sensor-face" viewBox="0 0 100 120" aria-hidden="true">
         <ellipse cx="50" cy="60" rx="40" ry="52" fill="none" stroke="currentColor" stroke-width="3"/>
@@ -417,7 +471,8 @@ function initIntro() {
   } else {
     line.textContent = "Camera mode. Open the Tell Mapper iPhone app for full Face ID sensor power.";
   }
-  $("btn-start").addEventListener("click", startSession);
+  $("btn-interro").addEventListener("click", () => startSession("interro"));
+  $("btn-start").addEventListener("click", () => startSession("poker"));
   $("btn-demo").addEventListener("click", () => {
     Sfx.play("click");
     const s = demoSession(20);
@@ -426,10 +481,12 @@ function initIntro() {
   });
 }
 
-async function startSession() {
+async function startSession(mode = "poker") {
   Sfx.play("click");
+  state.mode = mode;
+  glog("session-start", { mode, native: IS_NATIVE, screen: `${innerWidth}x${innerHeight}` });
   const status = $("intro-status");
-  const btn = $("btn-start");
+  const btn = $(mode === "interro" ? "btn-interro" : "btn-start");
   btn.disabled = true;
   try {
     if (!state.tracker) {
@@ -443,6 +500,7 @@ async function startSession() {
   } catch (e) {
     console.error(e);
     Sfx.play("buzzer");
+    glog("tracker-failed", { message: String(e?.message || e) });
     status.textContent = e?.name === "NotAllowedError"
       ? "Camera access was blocked. Allow it in your browser settings, then reload."
       : (e?.message || "Couldn't start the face tracker.");
@@ -468,14 +526,16 @@ function goSetup() {
   btn.disabled = true;
   btn.textContent = "Snoop can't see you yet…";
   let wasOk = false;
+  const setupAt = performance.now();
   state.onFace = () => {
     const ok = faceLocked();
-    if (ok && !wasOk) Sfx.play("blip");
+    if (ok && !wasOk) { Sfx.play("blip"); glog("face-locked", { afterMs: Math.round(performance.now() - setupAt) }); }
     wasOk = ok;
     btn.disabled = !ok;
-    btn.textContent = ok ? "Found you. Start the 15-second stare" : "Snoop can't see you yet…";
+    btn.textContent = !ok ? "Snoop can't see you yet…"
+      : state.mode === "interro" ? "Found you. Call in the cop" : "Found you. Start the 15-second stare";
   };
-  btn.onclick = goCalibrate;
+  btn.onclick = state.mode === "interro" ? startInterrogation : goCalibrate;
 }
 
 // ---------------------------------------------------------------- calibrate
@@ -588,15 +648,18 @@ function goRound() {
 function playHand() {
   const s = state.session;
   const label = s.queue[0];
-  const pool = label ? WEAK : STRONG;
+  // The line is always "I fold", so the lie is folding a monster: bluff hands get the strong cards.
+  const pool = label ? STRONG : WEAK;
   const hand = pool[Math.floor(Math.random() * pool.length)];
   const peek = $("btn-peek");
   peek.disabled = true;
   peek.textContent = "Snoop is watching…";
 
   const frames = [];
+  const snaps = [];
   let ticks = 0, seen = 0;
   state.onFace = (f) => { ticks++; if (f) { seen++; frames.push(f); } };
+  state.onSnap = (sn) => snaps.push(sn);
   Sfx.play("swish");
   setCards(hand, "slam");
   setTimeout(() => Sfx.play("slam"), 180);
@@ -620,12 +683,13 @@ function playHand() {
     if (el >= WINDOW_MS) {
       clearInterval(iv);
       state.onFace = null;
-      finishHand(label, hand, frames, ticks ? seen / ticks : 0);
+      state.onSnap = null;
+      finishHand(label, hand, frames, ticks ? seen / ticks : 0, snaps);
     }
   }, 50);
 }
 
-function finishHand(label, hand, frames, coverage) {
+function finishHand(label, hand, frames, coverage, snaps = []) {
   const s = state.session;
   if (frames.length < 20 || coverage < 0.6) {
     // Lost the face: replay this type of hand later.
@@ -639,6 +703,7 @@ function finishHand(label, hand, frames, coverage) {
     label,
     hand: `${hand[0]}${hand[1]} ${hand[2]}${hand[3]}`,
     frames,
+    snaps,  // camera pictures for the replay; memory only, never exported
     features: roundFeatures(frames, s.baseline),
   });
   $("say").hidden = true;
@@ -661,12 +726,15 @@ $("btn-quit").addEventListener("click", () => {
   quitArmed = false;
   $("btn-quit").textContent = "Quit";
   state.onFace = null;
+  state.onSnap = null;
+  state.tracker?.rec?.(false);
   state.session = null;
   show("intro");
 });
 
 // ---------------------------------------------------------------- analysis + results
 function runAnalysis(session) {
+  state.tracker?.rec?.(false);
   show("analysing");
   setMood("squint");
   state.onFace = null;
@@ -691,7 +759,7 @@ function runAnalysis(session) {
 const VERDICTS = {
   readable: { title: "Your face is a snitch", stamp: "Busted", sub: "Your face gives you away more often than chance. Here are the charges." },
   faint: { title: "Your face mumbles", stamp: "Suspicious", sub: "There's a small but real signal. A sharp opponent could catch it over a long night." },
-  clean: { title: "Stone cold", stamp: "Cleared", sub: "Nothing reliably separated your bluffs from your honest hands. Snoop is annoyed. More hands would make this verdict firmer." },
+  clean: { title: "Not proven", stamp: "No case", sub: "Snoop couldn't prove a tell this time. That's not the same as a perfect poker face: 20 hands only catch big, consistent tells. Your closest calls are below. Play again and see if the same ones show up." },
 };
 
 function revealFx(verdict) {
@@ -738,7 +806,9 @@ const sideText = (t) => (t.side ? ` (your ${t.side})` : "");
 function renderResults(session, r) {
   $("demo-banner").hidden = !session.demo;
   $("case-no").textContent = `Case #${String(Math.floor(1000 + Math.random() * 9000))}`;
-  $("score").textContent = String(r.score);
+  // A "not proven" session can't vouch for a perfect poker face, so don't print a number that says so.
+  $("score").textContent = r.verdict === "clean" ? "?" : String(r.score);
+  $("score-label").innerHTML = r.verdict === "clean" ? "needs more<br>hands" : "poker face<br>score";
   const v = VERDICTS[r.verdict];
   $("verdict").textContent = v.title;
   const stamp = $("big-stamp");
@@ -754,19 +824,19 @@ function renderResults(session, r) {
   list.replaceChildren();
   // One entry per nickname: left and right versions of the same tell merge into the stronger one.
   const seenNick = new Set();
-  const shown = r.ranked.filter((t) => {
-    if (t.status === "none") return false;
+  const unique = (t) => {
     const n = nickname(t);
     if (seenNick.has(n)) return false;
     seenNick.add(n);
     return true;
-  }).slice(0, 6);
-  if (!shown.length) {
-    const li = document.createElement("li");
-    li.className = "tell empty";
-    li.textContent = "No charges. Nothing on your face behaved clearly differently when you bluffed.";
-    list.appendChild(li);
-  }
+  };
+  // Not proven and nothing passed the luck check: "suspected" items are mostly chance
+  // (108 measurements, 20 hands), so show the top 3 as closest calls, clearly unproven.
+  const closeCalls = r.verdict === "clean" && !r.ranked.some((t) => t.status === "confirmed");
+  const shown = closeCalls
+    ? r.ranked.filter(unique).slice(0, 3)
+    : r.ranked.filter((t) => t.status !== "none" && unique(t)).slice(0, 6);
+  $("charges-title").textContent = closeCalls ? "Closest calls (not proven)" : "The charges";
   for (const t of shown) {
     const li = document.createElement("li");
     li.className = "tell";
@@ -776,7 +846,7 @@ function renderResults(session, r) {
     li.innerHTML = `
       <div class="tell-top">
         <span class="tell-nick"></span>
-        <span class="charge ${t.status}">${t.status === "confirmed" ? "Confirmed" : "Suspected"}</span>
+        <span class="charge ${closeCalls ? "none" : t.status}">${closeCalls ? "Not proven" : t.status === "confirmed" ? "Confirmed" : "Suspected"}</span>
       </div>
       <div class="tell-what"></div>
       <div class="tell-dir"><b>${dirText} when bluffing</b>${statKind}
@@ -797,13 +867,95 @@ function renderResults(session, r) {
 
   $("facemap").innerHTML = faceMapSVG(r.heat);
 
-  const top = r.ranked.find((t) => t.blend && t.status !== "none");
+  const top = r.ranked.find((t) => t.blend && (closeCalls || t.status !== "none"));
   const panel = $("trace-panel");
   if (top) {
     panel.hidden = false;
     $("trace-title").textContent = `${nickname(top)}, second by second`;
     $("trace").innerHTML = traceSVG(traces(session.rounds, top.blend, WINDOW_MS));
   } else panel.hidden = true;
+
+  // A face expression makes the clearest clip; fall back to the top tell if none made the list.
+  renderReplay(session, shown.find((t) => t.blend) || shown[0], closeCalls);
+}
+
+// ---------------------------------------------------------------- replay: "caught red-handed"
+// Plays the bluff where the top tell was strongest next to an ordinary honest hand,
+// at the same moment of the hand, from the camera pictures saved during play.
+const REPLAY_HALF_MS = 1200;  // clip runs this long either side of the tell's peak
+const REPLAY_SPEED = 0.5;     // half speed, so the twitch is easy to see
+let replayRaf = 0;
+
+function renderReplay(session, t, closeCalls) {
+  cancelAnimationFrame(replayRaf);
+  const panel = $("replay-panel");
+  panel.hidden = true;
+  if (!t) return;
+  const usable = (rd) => rd.snaps?.length > 3 && rd.frames.length > 1;
+  const pick = (lab) => session.rounds.map((rd, i) => ({ rd, i })).filter(({ rd }) => rd.label === lab && usable(rd));
+  const bluffs = pick(1), honests = pick(0);
+  if (!bluffs.length || !honests.length) return; // demo player, or no pictures (older app)
+
+  const sign = t.d >= 0 ? 1 : -1;
+  const val = ({ rd }) => rd.features[t.key] ?? 0;
+  const caught = bluffs.reduce((a, b) => (sign * val(b) > sign * val(a) ? b : a));
+  const typical = honests.reduce((a, b) => (Math.abs(val(b) - t.honestMean) < Math.abs(val(a) - t.honestMean) ? b : a));
+
+  // Centre the clip on the moment the slider peaked in the caught hand; otherwise on the yell.
+  const k = t.blend ? BLEND_NAMES.indexOf(t.blend) : -1;
+  const f0 = caught.rd.frames;
+  let peakAt = PEEK_MS;
+  if (k >= 0) {
+    let best = -Infinity;
+    for (const f of f0) if (sign * f.b[k] > best) { best = sign * f.b[k]; peakAt = f.t - f0[0].t; }
+  }
+  const start = Math.max(0, Math.min(WINDOW_MS - 2 * REPLAY_HALF_MS, peakAt - REPLAY_HALF_MS));
+  const len = 2 * REPLAY_HALF_MS;
+
+  $("replay-title").textContent = `${closeCalls ? "Closest call" : "Caught red-handed"}: ${nickname(t)}`;
+  $("replay-what").textContent = `${t.phrase}${sideText(t)}`;
+  const grid = $("replay");
+  grid.replaceChildren();
+  const clips = [[caught, "bluff", "Bluffing"], [typical, "honest", "Honest"]].map(([{ rd, i }, cls, word]) => {
+    const fig = document.createElement("figure");
+    fig.className = `clip ${cls}`;
+    fig.innerHTML = `<div class="clip-frame"><img alt=""><span class="clip-stamp"></span><span class="clip-time mono"></span></div>
+      <div class="meter"${k < 0 ? " hidden" : ""}><i></i></div>
+      <figcaption><b></b><span></span></figcaption>`;
+    fig.querySelector("figcaption b").textContent = word;
+    fig.querySelector("figcaption span").textContent = ` · hand ${i + 1} · ${rd.hand}`;
+    fig.querySelector(".clip-stamp").textContent = closeCalls ? "Hmm" : "Caught!";
+    if (cls === "honest") fig.querySelector(".clip-stamp").remove();
+    grid.appendChild(fig);
+    const t0 = rd.frames[0].t;
+    return {
+      img: fig.querySelector("img"), bar: fig.querySelector(".meter i"), time: fig.querySelector(".clip-time"),
+      stamp: fig.querySelector(".clip-stamp"),
+      snaps: rd.snaps.map((sn) => ({ at: sn.t - t0, src: sn.src })).sort((a, b) => a.at - b.at),
+      frames: rd.frames.map((f) => ({ at: f.t - t0, v: k >= 0 ? f.b[k] : 0 })),
+      shown: -1,
+    };
+  });
+  panel.hidden = false;
+  // Both meters share one scale: the biggest value either clip reaches inside the replay window.
+  let top = 1e-6;
+  for (const c of clips) for (const f of c.frames) if (f.at >= start && f.at <= start + len) top = Math.max(top, f.v);
+
+  const latest = (arr, at) => { let j = 0; while (j + 1 < arr.length && arr[j + 1].at <= at) j++; return j; };
+  const startedAt = performance.now();
+  const tick = (now) => {
+    if ($("screen-results").hidden) return; // left the results screen
+    const at = start + (((now - startedAt) * REPLAY_SPEED) % len);
+    for (const c of clips) {
+      const j = latest(c.snaps, at);
+      if (j !== c.shown) { c.shown = j; c.img.src = c.snaps[j].src; }
+      c.bar.style.width = `${Math.round(100 * Math.min(1, c.frames[latest(c.frames, at)].v / top))}%`;
+      c.time.textContent = `${(at / 1000).toFixed(1)}s${at >= PEEK_MS ? " · yelling" : " · peeking"}`;
+      c.stamp?.classList.toggle("on", Math.abs(at - peakAt) < 300);
+    }
+    replayRaf = requestAnimationFrame(tick);
+  };
+  replayRaf = requestAnimationFrame(tick);
 }
 
 function stripSVG(t) {
@@ -919,6 +1071,419 @@ $("btn-csv").addEventListener("click", () => {
   setTimeout(() => URL.revokeObjectURL(url), 4000);
 });
 
+// ---------------------------------------------------------------- interrogation: cop + cat
+// Warm-up (12 known truths/lies about a visible card) teaches the cop your tells.
+// Then 3 rounds: you hold a card in your head, he asks 8 yes/no questions, and every
+// "LIAR!" squirts the cat. He seals his guess, you reveal, and the revealed answers
+// become new known truths/lies, so he keeps learning. The cop never sees your card
+// until his guess is sealed.
+const INT_ROUNDS = 3;
+const roundAll = (f) => Object.fromEntries(Object.entries(f).map(([k, v]) => [k, r2(v)]));
+// Baseline for "face change": your face just before this question, if we caught enough of it.
+const baseFor = (pre, fallback) => (pre && pre.length >= 10 ? baselineFrom(pre) : fallback);
+const WARMUP_QS = 12;
+const AFTER_TAP_MS = 600;   // keep watching your face briefly after you answer
+const RELIEF_MS = 1300;     // after "I believe you": watch for the relief smirk / blink rebound
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+
+const COP_WARMUP_OPEN = "Sit down. Here's a card we can both see. Answer like the note says, and say it out loud.";
+const COP_WARMUP_ACKS = ["Noted.", "Mm-hm.", "Writing that down.", "Interesting…", "Go on.", "I see."];
+const COP_ROUND_OPEN = ["Alright, wise guy. What's the card?", "Let's try this again.", "Last chance to come clean."];
+const COP_BELIEVE = ["Hm. Fine.", "I'll allow it.", "…for now.", "Sure. Sure.", "Okay.", "Noted."];
+const COP_LIAR = ["LIAR! Sorry, Whiskers.", "Don't lie to me!", "Your face says otherwise!", "Nice try, pal!", "I saw that!"];
+const COP_REASK = ["Let me ask that again…", "Hold on. Once more…", "Humour me. Again…"];
+const COP_LATE = { smileAfter: "Hold on… you smirked. LIAR!", blinkRebound: "Wait. All that blinking? LIAR!", other: "Hang on… changed my mind. LIAR!" };
+const CAT = [
+  { at: 0, level: 0, word: "bone dry" },
+  { at: 1, level: 1, word: "a bit damp" },
+  { at: 3, level: 2, word: "soaked and plotting" },
+  { at: 5, level: 3, word: "a puddle with ears" },
+];
+const catLevel = (n) => CAT.reduce((best, c) => (n >= c.at ? c : best), CAT[0]);
+
+function pcard(c, tag = "div") {
+  const el = document.createElement(tag);
+  el.className = "pcard" + (c ? "" : " back");
+  if (tag === "button") el.type = "button";
+  el.innerHTML = c ? cardSVG(c) : "";
+  if (c) el.setAttribute("aria-label", c.id);
+  return el;
+}
+
+function copSay(text) {
+  const b = $("cop-say");
+  b.textContent = text;
+  b.classList.remove("pop");
+  void b.offsetWidth;
+  b.classList.add("pop");
+}
+
+function setCat(sprays) {
+  const lv = catLevel(sprays);
+  $("cat").innerHTML = catSVG(lv.level);
+  $("cat-state").textContent = lv.word;
+}
+
+async function squirt() {
+  const I = state.interro;
+  I.sprays++;
+  const pen = $("cat-pen");
+  pen.classList.remove("hit");
+  void pen.offsetWidth;
+  pen.classList.add("hit");
+  $("cat").innerHTML = catSVG(catLevel(I.sprays).level, true);
+  Sfx.play("spray");
+  Sfx.play("meow");
+  haptic();
+  await wait(900);
+  setCat(I.sprays);
+}
+
+// One question. Resolves with your answer, how long you took, and your face meanwhile.
+let askToken = 0;
+// order/say: warm-up only — the note says TRUTH or LIE and exactly what to answer,
+// so nobody has to flip the answer in their head (that flipping made warm-up lies slow).
+function ask(q, { order = null, say = null, again = false } = {}) {
+  const my = ++askToken;
+  return new Promise((resolve) => {
+    const yes = $("btn-yes"), no = $("btn-no"), note = $("order");
+    yes.disabled = no.disabled = true;
+    if (order) {
+      note.innerHTML = `${order === "lie" ? "LIE" : "TRUTH"}<small>say ${say ? "YES" : "NO"}</small>`;
+      note.className = "order " + order;
+      note.hidden = false;
+    } else note.hidden = true;
+    $("question").classList.toggle("again", again);
+    $("question").textContent = "";
+    // Your face just before the question: the baseline for "how much did your face change".
+    const pre = [];
+    state.onFace = (f) => { if (f) pre.push(f); };
+    setTimeout(() => {
+      if (my !== askToken) return;
+      $("question").textContent = again ? `Again: ${q.text}` : q.text;
+      const frames = [], snaps = [];
+      state.onFace = (f) => { if (f) frames.push(f); };
+      state.onSnap = (sn) => snaps.push(sn);
+      Sfx.play("blip");
+      const t0 = performance.now();
+      yes.disabled = no.disabled = false;
+      const done = (ans) => {
+        if (my !== askToken) return;
+        const latency = performance.now() - t0;
+        yes.disabled = no.disabled = true;
+        const btn = ans ? yes : no;
+        btn.classList.add("picked");
+        Sfx.play("click");
+        setTimeout(() => {
+          if (my !== askToken) return;
+          state.onFace = null;
+          state.onSnap = null;
+          btn.classList.remove("picked");
+          resolve({ ans, latency, frames, snaps, pre });
+        }, AFTER_TAP_MS);
+      };
+      yes.onclick = () => done(true);
+      no.onclick = () => done(false);
+    }, order ? 1100 : 500);
+  });
+}
+
+function enterInterroScreen(tag, card) {
+  show("interro");
+  $("pistol").innerHTML = pistolSVG();
+  mountStage("stage-interro");
+  state.tracker?.rec?.(true);
+  setMood("sus");
+  $("iq-tag").textContent = tag;
+  $("iq-card").replaceChildren(pcard(card));
+  $("order").hidden = true;
+  $("liar-stamp").hidden = true;
+  $("question").textContent = "";
+  setCat(state.interro.sprays);
+}
+
+async function startInterrogation() {
+  Sfx.play("click");
+  const I = state.interro = {
+    alive: true, mem: new CopMemory(), base: null, round: 0, sprays: 0,
+    escapes: 0, calls: { right: 0, wrong: 0 }, lies: { told: 0, caught: 0 }, answers: [], current: null,
+  };
+  const sample = pick(DECK);
+  enterInterroScreen("Warm-up", sample);
+  copSay(COP_WARMUP_OPEN);
+  await wait(2800);
+
+  const raw = [], allFrames = [];
+  const plan = calibrationPlan(sample, WARMUP_QS);
+  for (let i = 0; i < plan.length; i++) {
+    if (state.interro !== I) return; // quit
+    $("iq-tag").textContent = `Warm-up ${i + 1} of ${plan.length}`;
+    const { q, order } = plan[i];
+    const truth = q.test(sample);
+    const r = await ask(q, { order, say: order === "lie" ? !truth : truth });
+    allFrames.push(...r.frames);
+    // The pause before this question was the relief window of the previous answer.
+    if (raw.length) raw[raw.length - 1].post = r.pre;
+    // Truth comes from the visible card, so it counts even if you ignored the note.
+    raw.push({ r, lie: r.ans !== truth ? 1 : 0 });
+    glog("warmup-answer", { i: i + 1, q: q.id, order, ans: r.ans, lie: raw[raw.length - 1].lie, followedNote: (order === "lie") === !!raw[raw.length - 1].lie,
+      latencyMs: Math.round(r.latency), frames: r.frames.length, fps: fpsOf(r.frames), snaps: r.snaps.length });
+    copSay(pick(COP_WARMUP_ACKS));
+  }
+  raw[raw.length - 1].post = await watchFace(RELIEF_MS);
+  I.base = baselineFrom(allFrames);
+  const warm = raw.map(({ r, lie, post }) => ({
+    f: { ...answerFeatures(r.frames, r.latency, baseFor(r.pre, I.base)), ...(afterFeatures(post || [], r.frames) || {}) }, lie,
+  }));
+  I.mem.learnWarmup(warm);
+  glog("detector-trained", { after: "warm-up", answers: warm.length, lies: warm.filter((x) => x.lie).length,
+    warmup: warm.map((x) => ({ lie: x.lie, f: roundAll(x.f) })),
+    model: I.mem.det.model.map((m) => ({ k: m.key, d: r2(m.d), dObs: r2(m.dObs) })) });
+  const top = I.mem.det.tells()[0];
+  $("order").hidden = true;
+  $("question").textContent = "";
+  setMood("squint");
+  copSay(top && Math.abs(top.dObs) >= 0.5
+    ? `Interesting. When you lie: ${top.says.toLowerCase()}. Noted.`
+    : "Hmm. Cool customer. We'll see about that.");
+  await wait(3000);
+  goPick();
+}
+
+function goPick() {
+  const I = state.interro;
+  show("pick");
+  $("pick-title").textContent = `Round ${I.round + 1} of ${INT_ROUNDS}: pick a card. In your head.`;
+  const grid = $("pick-grid");
+  grid.replaceChildren(...DECK.map((c) => pcard(c)));
+  $("btn-picked").onclick = runRound;
+}
+
+async function runRound() {
+  Sfx.play("click");
+  const I = state.interro;
+  I.round++;
+  enterInterroScreen(`Round ${I.round} of ${INT_ROUNDS}`, null);
+  copSay(COP_ROUND_OPEN[(I.round - 1) % COP_ROUND_OPEN.length]);
+  await wait(1600);
+  const round = new Round(I.mem);
+  let i = 0;
+  while (!round.done) {
+    if (state.interro !== I) return; // quit
+    const { q, reaskOf } = round.next();
+    i++;
+    $("iq-tag").textContent = `Round ${I.round} · question ${Math.min(round.newAsked, QUESTIONS_PER_ROUND)} of ${QUESTIONS_PER_ROUND}${reaskOf != null ? " · re-ask" : ""}`;
+    copSay(reaskOf != null ? pick(COP_REASK) : i === 1 ? "Answer me this." : pick(["Next.", "And…", "Now then.", "Tell me…"]));
+    const r = await ask(q, { again: reaskOf != null });
+    const fRaw = answerFeatures(r.frames, r.latency, baseFor(r.pre, I.base));
+    const e = round.hear(q, r.ans, fRaw, reaskOf);
+    Object.assign(e, { latency: r.latency, snaps: r.snaps, round: I.round });
+    const logAnswer = (extra = {}) => glog("round-answer", { round: I.round, i, q: q.id, reaskOf, ans: r.ans, latencyMs: Math.round(r.latency),
+      pFace: r2(e.pFace), p: r2(e.p), called: e.called, flip: e.flip, late: e.late, frames: r.frames.length, fps: fpsOf(r.frames),
+      snaps: r.snaps.length, lieRate: r2(I.mem.lieRate), f: roundAll(e.f), raw: roundAll(fRaw), ...extra });
+    if (e.called) {
+      logAnswer();
+      await liarCall(e.flip ? `LIAR! You said ${e.ans ? "NO" : "YES"} before!` : pick(COP_LIAR));
+      continue;
+    }
+    // Believed… but he keeps watching for the relief smirk and the blink rebound.
+    copSay(pick(COP_BELIEVE));
+    const post = await watchFace(RELIEF_MS);
+    const postRaw = afterFeatures(post, r.frames);
+    const late = round.after(e, postRaw);
+    logAnswer({ post: postRaw && roundAll(postRaw) });
+    if (late) {
+      const why = postRaw && postRaw.smileAfter > 0.05 ? "smileAfter" : postRaw && postRaw.blinkRebound > 0.5 ? "blinkRebound" : "other";
+      await liarCall(COP_LATE[why]);
+    }
+  }
+  I.current = { round, log: round.log, guess: round.guess() };
+  goReveal();
+}
+
+// Collect your face for a while (no question on screen).
+function watchFace(ms) {
+  const frames = [];
+  state.onFace = (f) => { if (f) frames.push(f); };
+  return wait(ms).then(() => { state.onFace = null; return frames; });
+}
+
+async function liarCall(line) {
+  $("liar-stamp").hidden = false;
+  setMood("wide");
+  Sfx.play("siren");
+  shake();
+  copSay(line);
+  await squirt();
+  await wait(400);
+  $("liar-stamp").hidden = true;
+  setMood("sus");
+}
+
+function goReveal() {
+  const I = state.interro;
+  show("reveal");
+  Sfx.play("stamp");
+  $("rv-title").textContent = "The cop has sealed his guess";
+  $("rv-lede").textContent = "Now tap the card you really picked. Honestly. The cat is watching.";
+  $("envelope").classList.remove("open");
+  $("env-card").replaceChildren();
+  $("rv-evidence").hidden = true;
+  $("btn-next-round").hidden = true;
+  const grid = $("reveal-grid");
+  grid.hidden = false;
+  grid.replaceChildren(...DECK.map((c, i) => {
+    const b = pcard(c, "button");
+    b.onclick = () => revealRound(i);
+    return b;
+  }));
+}
+
+async function revealRound(secretIdx) {
+  const I = state.interro;
+  const grid = $("reveal-grid");
+  [...grid.children].forEach((b, i) => { b.disabled = true; b.classList.toggle("chosen", i === secretIdx); b.classList.toggle("dim", i !== secretIdx); });
+  const secret = DECK[secretIdx];
+  const { round, log, guess } = I.current;
+  // Now we know the truth of every answer this round (the cop learns from it, too).
+  const { lies, caught, slipped, falseCalls } = round.reveal(secretIdx);
+  I.lies.told += lies;
+  I.lies.caught += caught;
+  I.calls.right += log.filter((e) => e.called && (e.lie || e.flip)).length;
+  I.calls.wrong += falseCalls;
+  I.answers.push(...log);
+  glog("round-reveal", { lieRate: r2(I.mem.lieRate), round: I.round, secret: secret.id, guess: DECK[guess].id, busted: guess === secretIdx,
+    lies, caught, slipped, falseCalls, lieFlags: log.map((e) => (e.lie ? 1 : 0)),
+    flips: log.filter((e) => e.flip).length, late: log.filter((e) => e.late).length,
+    model: I.mem.det.model.map((m) => ({ k: m.key, d: r2(m.d), dObs: r2(m.dObs) })) });
+
+  Sfx.play("swish");
+  await wait(500);
+  $("envelope").classList.add("open");
+  $("env-card").replaceChildren(pcard(DECK[guess]));
+  const busted = guess === secretIdx;
+  if (busted) {
+    $("rv-title").textContent = "BUSTED. He read you like a book.";
+    Sfx.play("busted");
+    shake();
+    haptic();
+    I.sprays++; // the big one
+  } else {
+    I.escapes++;
+    $("rv-title").textContent = "You escaped! Wrong card, copper.";
+    Sfx.play("fanfare");
+  }
+  $("rv-lede").textContent = `He guessed ${DECK[guess].id}. You had ${secret.id}. Mr. Whiskers is ${catLevel(I.sprays).word}.`;
+  grid.hidden = true;
+  $("rv-sum").textContent = `You lied ${log.filter((e) => e.lie).length} times. Caught: ${caught}. Got away with: ${slipped}. Cat soaked for nothing: ${falseCalls}.`;
+  const maxLat = Math.max(...log.map((e) => e.latency), 1);
+  $("rv-list").replaceChildren(...log.map((e) => {
+    const li = document.createElement("li");
+    li.className = "qa" + (e.lie ? " is-lie" : "");
+    const call = e.flip ? ["call-right", "flip-flop ✓"]
+      : e.called ? (e.lie ? ["call-right", e.late ? "smirk caught ✓" : "LIAR! ✓"] : ["call-wrong", "LIAR! ✗"])
+      : e.exposed ? ["call-right", "exposed by re-ask ✓"]
+      : (e.lie ? ["call-none", "missed it"] : ["call-none", "believed"]);
+    li.innerHTML = `<div class="qa-top"><span class="qa-q"></span><span class="tag ${e.lie ? "lie" : "truth"}">${e.ans ? "YES" : "NO"} · ${e.lie ? "lie" : "truth"}</span><span class="tag ${call[0]}">${call[1]}</span></div>
+      <div class="lat"><i style="width:${Math.round((100 * e.latency) / maxLat)}%"></i></div>`;
+    li.querySelector(".qa-q").textContent = `${e.reaskOf != null ? "Again: " : ""}${e.q.text} (${(e.latency / 1000).toFixed(1)}s)`;
+    return li;
+  }));
+  $("rv-evidence").hidden = false;
+  const next = $("btn-next-round");
+  next.hidden = false;
+  next.textContent = I.round < INT_ROUNDS ? "Next round" : "Close the case";
+  next.onclick = () => { Sfx.play("click"); I.round < INT_ROUNDS ? goPick() : goCase(); };
+}
+
+let caseRaf = 0;
+function goCase() {
+  const I = state.interro;
+  glog("case-closed", { escapes: I.escapes, sprays: I.sprays, lies: I.lies, calls: I.calls });
+  state.tracker?.rec?.(false);
+  show("case");
+  $("case-no2").textContent = `Case #${String(Math.floor(1000 + Math.random() * 9000))}`;
+  $("case-escapes").textContent = `${I.escapes}/${INT_ROUNDS}`;
+  const lv = catLevel(I.sprays);
+  $("case-cat").innerHTML = catSVG(lv.level);
+  $("case-cat-state").textContent = `Mr. Whiskers: ${lv.word}`;
+  $("case-title").textContent = I.escapes === INT_ROUNDS ? "Untouchable" : I.escapes === 0 ? "Book 'em" : I.escapes === 1 ? "Sloppy criminal" : "Slippery customer";
+  const calls = I.calls.right + I.calls.wrong;
+  $("case-sub").textContent = `You told ${I.lies.told} lies and the cop caught ${I.lies.caught}. `
+    + (calls ? `${I.calls.right} of his ${calls} "LIAR!" calls were right.` : "He never once called you a liar.");
+  if (I.escapes === INT_ROUNDS) confetti();
+
+  // Your tells, learned from every answer whose truth we know.
+  const list = $("case-tells");
+  list.replaceChildren();
+  const tells = I.mem.det.tells().filter((t) => Math.abs(t.dObs) >= 0.5).slice(0, 3);
+  if (!tells.length) {
+    const li = document.createElement("li");
+    li.className = "tell empty";
+    li.textContent = "No clear tell. Your lies looked just like your truths. Mr. Whiskers thanks you.";
+    list.appendChild(li);
+  }
+  for (const t of tells) {
+    const li = document.createElement("li");
+    li.className = "tell";
+    const strong = Math.abs(t.dObs) >= 0.8;
+    li.innerHTML = `<div class="tell-top"><span class="tell-nick"></span><span class="charge ${strong ? "confirmed" : "suspected"}">${strong ? "Clear" : "Hint"}</span></div>
+      <div class="tell-dir">when lying · signal <span class="mono">${Math.abs(t.dObs) >= 3 ? "3+" : Math.abs(t.dObs).toFixed(1)}</span> · from ${t.n1} lies and ${t.n0} truths</div>`;
+    li.querySelector(".tell-nick").textContent = t.says;
+    list.appendChild(li);
+  }
+
+  // Replay: the lie the cop was surest about (or the time he soaked the cat for nothing).
+  cancelAnimationFrame(caseRaf);
+  const withPics = I.answers.filter((e) => e.snaps?.length > 3);
+  const lie = withPics.filter((e) => e.lie).sort((a, b) => b.pFace - a.pFace)[0];
+  const oops = withPics.filter((e) => !e.lie && e.called).sort((a, b) => b.p - a.p)[0];
+  const clip = lie || oops;
+  const panel = $("case-replay-panel");
+  panel.hidden = !clip;
+  if (clip) {
+    $("case-replay-title").textContent = lie ? "Caught on camera" : "The cat got soaked for this";
+    $("case-replay-cap").textContent = `Round ${clip.round}: "${clip.q.text}" You said ${clip.ans ? "YES" : "NO"}, ${clip.lie ? "a lie" : "the truth"}. Your face alone made the cop ${Math.round(100 * clip.pFace)}% sure it was a lie. Half speed. These pictures stay on this phone.`;
+    const snaps = clip.snaps;
+    const t0 = snaps[0].t, len = Math.max(1, snaps[snaps.length - 1].t - t0);
+    const img = $("case-clip-img"), time = $("case-clip-time");
+    let shown = -1;
+    const start = performance.now();
+    const tick = (now) => {
+      if ($("screen-case").hidden) return;
+      const at = ((now - start) * 0.5) % len;
+      let j = 0;
+      while (j + 1 < snaps.length && snaps[j + 1].t - t0 <= at) j++;
+      if (j !== shown) { shown = j; img.src = snaps[j].src; }
+      time.textContent = `${(at / 1000).toFixed(1)}s`;
+      caseRaf = requestAnimationFrame(tick);
+    };
+    caseRaf = requestAnimationFrame(tick);
+  }
+}
+
+$("btn-case-again").addEventListener("click", () => { Sfx.play("click"); state.tracker ? goSetup() : show("intro"); });
+$("btn-case-home").addEventListener("click", () => { Sfx.play("click"); show("intro"); });
+
+let iquitArmed = false;
+$("btn-iquit").addEventListener("click", () => {
+  if (!iquitArmed) {
+    iquitArmed = true;
+    $("btn-iquit").textContent = "Tap again to quit";
+    setTimeout(() => { iquitArmed = false; $("btn-iquit").textContent = "Quit"; }, 2500);
+    return;
+  }
+  iquitArmed = false;
+  $("btn-iquit").textContent = "Quit";
+  glog("quit", { mode: "interro", round: state.interro?.round });
+  askToken++;                 // cancels the open question
+  state.interro = null;       // stops the round loops
+  state.onFace = null;
+  state.onSnap = null;
+  state.tracker?.rec?.(false);
+  show("intro");
+});
+
 // ---------------------------------------------------------------- boot
 document.querySelectorAll(".eye-slot").forEach(makeEye);
 requestAnimationFrame(eyeLoop);
@@ -926,4 +1491,4 @@ initMute();
 initIntro();
 show("intro");
 // Handy in Safari's Web Inspector.
-window.TellMapper = { state, analyse, describeBlend };
+window.TellMapper = { state, analyse, describeBlend, log: memLog };

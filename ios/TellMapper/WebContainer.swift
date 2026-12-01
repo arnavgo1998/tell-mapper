@@ -49,6 +49,10 @@ struct WebContainer: UIViewRepresentable {
             tracker.onFrame = { [weak self] json in
                 self?.web?.evaluateJavaScript("window.TellMapperNative && TellMapperNative.frame(\(json))", completionHandler: nil)
             }
+            tracker.onSnap = { [weak self] t, b64 in
+                // base64 is only A–Z, a–z, 0–9, + / =, so it is safe inside the quotes.
+                self?.web?.evaluateJavaScript("window.TellMapperNative && TellMapperNative.snap && TellMapperNative.snap(\(t),'data:image/jpeg;base64,\(b64)')", completionHandler: nil)
+            }
             tracker.onError = { [weak self] msg in
                 let safe = msg.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "'", with: "\\'")
                 self?.web?.evaluateJavaScript("window.TellMapperNative && TellMapperNative.error('\(safe)')", completionHandler: nil)
@@ -64,6 +68,10 @@ struct WebContainer: UIViewRepresentable {
             case "stop":
                 tracker.stop()
                 UIApplication.shared.isIdleTimerDisabled = false
+            case "log":
+                GameLog.shared.write((body["text"] as? String) ?? "")
+            case "rec":
+                tracker.recording = (body["on"] as? Bool) ?? false
             case "haptic":
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
             case "share":

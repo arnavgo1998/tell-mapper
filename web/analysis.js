@@ -240,11 +240,15 @@ export function looAccuracy(X, y, K = 5) {
       y[i] ? n1++ : n0++;
       top.forEach((f, j) => { tgt[j] += (X[i][f] - mu[f]) / sg[f]; });
     }
+    // Each slider's vote is weighted by how strongly it split bluffs from honest
+    // hands in training (d²). With equal votes, one real tell gets outvoted by the
+    // four lucky-noise sliders that fill out the top 5.
     let d1 = 0, d0 = 0;
     top.forEach((f, j) => {
       const z = (X[t][f] - mu[f]) / sg[f];
-      d1 += (z - c1[j] / Math.max(n1, 1)) ** 2;
-      d0 += (z - c0[j] / Math.max(n0, 1)) ** 2;
+      const w = ds[f] * ds[f];
+      d1 += w * (z - c1[j] / Math.max(n1, 1)) ** 2;
+      d0 += w * (z - c0[j] / Math.max(n0, 1)) ** 2;
     });
     const guess = d1 < d0 ? 1 : 0;
     if (guess === y[t]) correct++;
