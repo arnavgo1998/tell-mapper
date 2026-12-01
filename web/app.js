@@ -13,7 +13,8 @@ import {
 import {
   DECK, practicePlan, PRACTICE_BLOCK, PRACTICE_FRUITS, answerFeatures, afterFeatures, CopMemory, Round, QUESTIONS_PER_ROUND,
 } from "./interrogation.js";
-import { fruitSVG, catSVG, pistolSVG } from "./art.js";
+import { fruitSVG } from "./art.js";
+import { featureVector, trainModel, predict, leaveOneGameOut, reliability, blend, topSignals, MIN_GAMES } from "./learner.js";
 
 const MP_VERSION = "0.10.14";
 const MP_BASE = `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${MP_VERSION}`;
@@ -76,7 +77,8 @@ const state = {
   lastPose: null,
   session: null,
   lastResult: null,
-  mode: "interro",       // "interro" (cop + cat) or "poker"
+  mode: "interro",       // "interro" (the cop) or "poker"
+  player: null,          // who's playing (their profile name)
   interro: null,
 };
 
@@ -156,8 +158,6 @@ const Sfx = (() => {
     busted: () => { [0, 0.18, 0.36].forEach((d) => tone(880, 0.14, { type: "square", vol: 0.07, slide: 440, delay: d })); },
     fanfare: () => { [523, 659, 784, 1047].forEach((f, i) => tone(f, 0.22, { type: "triangle", vol: 0.09, delay: i * 0.11 })); },
     siren: () => { [0, 0.22, 0.44].forEach((d, i) => tone(i % 2 ? 620 : 880, 0.2, { type: "square", vol: 0.06, delay: d })); },
-    spray: () => { noise(0.45, { freq: 3200, vol: 0.22 }); noise(0.3, { freq: 5200, vol: 0.12, delay: 0.1 }); },
-    meow: () => { tone(820, 0.32, { type: "sawtooth", vol: 0.05, slide: 420, delay: 0.25 }); tone(600, 0.25, { type: "triangle", vol: 0.06, slide: 900, delay: 0.25 }); },
   };
   return {
     ensure,
@@ -290,7 +290,8 @@ function confetti() {
 
 function createNativeTracker() {
   let cb = null;
-  window.TellMapperNative = {
+  // Add to the bridge object (the player-profile callbacks live on it too).
+  window.TellMapperNative = Object.assign(window.TellMapperNative || {}, {
     frame(f) {
       if (!cb) return;
       if (!f || !f.tracked) return cb(null);
@@ -298,7 +299,7 @@ function createNativeTracker() {
     },
     snap(t, src) { if (cb) handleSnap({ t, src }); },
     error(msg) { toast(msg); $("intro-status").textContent = msg; },
-  };
+  });
   return {
     name: "Face ID sensor (TrueDepth)",
     usesVideo: false,
@@ -471,7 +472,9 @@ function initIntro() {
   } else {
     line.textContent = "Camera mode. Open the Tell Mapper iPhone app for full Face ID sensor power.";
   }
+  initPlayers();
   $("btn-interro").addEventListener("click", () => {
+    if (!state.player) { $("new-player").hidden = false; $("player-name").focus(); toast("Who's playing? Type your name first."); return; }
     // First time: a short walkthrough, then the game.
     if (!onboarded()) showOnboarding(() => startSession("interro"));
     else startSession("interro");
@@ -1092,6 +1095,155 @@ function rawRecord(I, rec, { pre = [], during = [], post = [] } = {}) {
   try { nativeBridge.postMessage({ cmd: "raw", file: I.rawFile, text: line }); } catch { /* never break the game */ }
 }
 
+// ---------------------------------------------------------------- player profiles
+// What the cop has learned about each player, kept on the phone between games: their labelled
+// answers (as the learner's numbers, never pictures), per-game results and habits.
+// iPhone app: files in Documents/profiles/. Browser: localStorage.
+const MAX_EXAMPLES = 640;   // about 16 games
+const Profiles = (() => {
+  let pendingList = null, pendingLoad = null;
+  const bridge = (window.TellMapperNative = window.TellMapperNative || {});
+  bridge.profiles = (names) => { const r = pendingList; pendingList = null; r?.(names || []); };
+  bridge.profile = (p) => { const r = pendingLoad; pendingLoad = null; r?.(p || null); };
+  const ls = (k, v) => { try { if (v === undefined) return localStorage.getItem(k); localStorage.setItem(k, v); } catch { return null; } };
+  return {
+    list() {
+      if (!IS_NATIVE) { try { return Promise.resolve(Object.keys(localStorage).filter((k) => k.startsWith("tm-profile:")).map((k) => k.slice(11)).sort()); } catch { return Promise.resolve([]); } }
+      return new Promise((res) => { pendingList = res; nativeBridge.postMessage({ cmd: "profile-list" }); setTimeout(() => { if (pendingList === res) { pendingList = null; res([]); } }, 2000); });
+    },
+    load(name) {
+      if (!IS_NATIVE) { try { return Promise.resolve(JSON.parse(ls("tm-profile:" + name) || "null")); } catch { return Promise.resolve(null); } }
+      return new Promise((res) => { pendingLoad = res; nativeBridge.postMessage({ cmd: "profile-load", name }); setTimeout(() => { if (pendingLoad === res) { pendingLoad = null; res(null); } }, 2000); });
+    },
+    save(p) {
+      const json = JSON.stringify(p);
+      if (IS_NATIVE) nativeBridge.postMessage({ cmd: "profile-save", name: p.name, json });
+      else ls("tm-profile:" + p.name, json);
+    },
+  };
+})();
+const newProfile = (name) => ({ name, version: 1, games: [], examples: [], habits: {} });
+const packX = (x) => Array.from(x, (v) => (Number.isFinite(v) ? Math.round(v * 1e4) / 1e4 : null));
+const unpackX = (x) => x.map((v) => (v == null ? NaN : v));
+function addExamples(profile, gameId, list) {
+  for (const e of list) profile.examples.push({ x: packX(e.x), lie: e.lie, game: gameId, phase: e.phase });
+  if (profile.examples.length > MAX_EXAMPLES) profile.examples.splice(0, profile.examples.length - MAX_EXAMPLES);
+}
+const examplesOf = (profile) => profile.examples.map((e) => ({ x: unpackX(e.x), lie: e.lie, game: e.game }));
+
+// Save this game's labelled answers and the cop's habits into the player's profile.
+function saveGame(I) {
+  const p = I.profile;
+  p.examples = p.examples.filter((e) => e.game !== I.gameId);
+  addExamples(p, I.gameId, I.gameExamples);
+  let g = p.games.find((x) => x.id === I.gameId);
+  if (!g) { g = { id: I.gameId, date: new Date().toISOString().slice(0, 10) }; p.games.push(g); }
+  g.answers = I.gameExamples.length;
+  g.lies = I.gameExamples.filter((e) => e.lie).length;
+  p.habits = I.mem.habits();
+  Profiles.save(p);
+}
+
+// The personal model. priorModel: trained only on earlier games (used at the end of the game
+// to score how well he would have read THIS game: one point on the learning curve).
+// model: earlier games + this game's labelled answers so far (used during play), with as much
+// say as his track record on new games has earned.
+function trainPersonalModel(I) {
+  const prior = examplesOf(I.profile).filter((e) => e.game !== I.gameId);
+  if (!I.priorModel) I.priorModel = trainModel(prior) || "none";
+  I.modelRel = reliability(I.profile.games.filter((g) => g.id !== I.gameId && g.heldOut != null).map((g) => ({ auc: g.heldOut })));
+  I.model = I.modelRel > 0 ? trainModel([...prior, ...I.gameExamples.map((e) => ({ ...e, game: I.gameId }))]) : null;
+  glog("personal-model", { pastGames: new Set(prior.map((e) => e.game)).size, examples: prior.length + I.gameExamples.length,
+    rel: r2(I.modelRel), inUse: !!I.model });
+}
+
+// End of game: how well would his earlier-games model have read this game? (null if no history)
+function scoreGame(I) {
+  const g = I.profile.games.find((x) => x.id === I.gameId);
+  const m = I.priorModel !== "none" ? I.priorModel : null;
+  const ex = I.gameExamples;
+  if (g && m && ex.some((e) => e.lie) && ex.some((e) => !e.lie)) {
+    let w = 0, n = 0;
+    const pos = ex.filter((e) => e.lie).map((e) => predict(m, e.x)), neg = ex.filter((e) => !e.lie).map((e) => predict(m, e.x));
+    for (const a of pos) for (const b of neg) { w += a > b ? 1 : a === b ? 0.5 : 0; n++; }
+    g.heldOut = Math.round((w / n) * 1000) / 1000;
+  }
+  Profiles.save(I.profile);
+  glog("notebook", { games: I.profile.games.map((x) => ({ answers: x.answers, heldOut: x.heldOut ?? null })) });
+}
+
+// "Who's playing?": each player gets their own profile, so friends don't mix up tells.
+async function initPlayers() {
+  try { state.player = localStorage.getItem("tm-player") || null; } catch { state.player = null; }
+  const names = await Profiles.list();
+  if (state.player && !names.includes(state.player)) names.push(state.player);
+  const paint = () => {
+    const chips = $("player-chips");
+    chips.replaceChildren(...names.map((n) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "player-chip" + (n === state.player ? " on" : "");
+      b.textContent = n;
+      b.onclick = () => { state.player = n; try { localStorage.setItem("tm-player", n); } catch { /* ignore */ } Sfx.play("click"); paint(); };
+      return b;
+    }));
+    const add = document.createElement("button");
+    add.type = "button";
+    add.className = "player-chip add";
+    add.textContent = "+ New player";
+    add.onclick = () => { $("new-player").hidden = false; $("player-name").focus(); };
+    chips.appendChild(add);
+  };
+  $("new-player").onsubmit = (ev) => {
+    ev.preventDefault();
+    const n = $("player-name").value.trim().replace(/[^\p{L}\p{N} -]/gu, "").slice(0, 20);
+    if (!n) return;
+    if (!names.includes(n)) names.push(n);
+    state.player = n;
+    try { localStorage.setItem("tm-player", n); } catch { /* ignore */ }
+    $("player-name").value = "";
+    $("new-player").hidden = true;
+    Sfx.play("blip");
+    paint();
+  };
+  paint();
+}
+
+// The notebook: how well his personal model reads each new game, game after game.
+function renderNotebook(I) {
+  const p = I.profile;
+  const scored = p.games.filter((g) => g.heldOut != null);
+  $("nb-title").textContent = `Snoop's notebook on ${p.name}`;
+  const latest = scored.slice(-3);
+  const avg = latest.length ? latest.reduce((s, g) => s + g.heldOut, 0) / latest.length : null;
+  $("nb-lede").textContent = `${p.games.length} ${p.games.length === 1 ? "game" : "games"} studied. `
+    + (avg == null ? "After your next game he'll start testing how well he reads you."
+      : `On a game he hadn't seen yet, he reads your face ${Math.round(100 * avg)}% of the time (a coin flip is 50%).`);
+  $("nb-curve").hidden = !scored.length;   // nothing to draw until a game has been scored
+  $("nb-curve").innerHTML = p.games.map((g, k) => {
+    const v = g.heldOut;
+    const h = v == null ? 0 : Math.max(4, Math.round((v - 0.3) / 0.7 * 100));
+    return `<div class="nb-bar${v == null ? " empty" : v >= 0.6 ? " good" : ""}" title="game ${k + 1}"><i style="height:${h}%"></i><small>${v == null ? "–" : Math.round(100 * v) + "%"}</small></div>`;
+  }).join("") + `<span class="nb-coin" style="bottom:${Math.round((0.5 - 0.3) / 0.7 * 100)}%">coin flip</span>`;
+  const rel = reliability(scored.map((g) => ({ auc: g.heldOut })));
+  const tells = [...new Set(topSignals(trainModel(examplesOf(p)), 4).map((t) => signalWords(t.name, t.up)))].slice(0, 2);
+  $("nb-fine").textContent = (rel > 0
+    ? `He trusts it now (${Math.round(100 * rel)}% say) and uses it to help catch your lies.`
+    : `Still learning: he only trusts it once it has read ${MIN_GAMES} new games well (${scored.length} so far).`)
+    + (tells.length ? ` What he's watching: ${tells.join("; ")}.` : "");
+}
+
+// Plain words for a learner measurement like "early:mouthUpperUpLeft".
+function signalWords(name, up) {
+  const [win, ch] = name.split(":");
+  const when = { early: "right after the question", think: "while you think", answer: "as you answer", peak: "at its strongest" }[win] || "";
+  if (name === "latency") return up ? "you take longer to answer" : "you answer faster";
+  if (win === "motion") return `your ${ch === "face" ? "face" : "head"} moves ${up ? "more" : "less"}`;
+  const what = { headX: "your head shifts sideways", headY: "your head moves up or down", headZ: "you lean in", yaw: "your head turns", pitch: "your head tilts up", roll: "your head tilts sideways", twist: "the phone wobbles" }[ch]
+    || describeBlend(ch)?.phrase?.toLowerCase() || ch;
+  return `${what}: ${up ? "more" : "less"} ${when}`.trim();
+}
+
 // ---------------------------------------------------------------- first-time walkthrough
 // Four short screens the first time someone plays (and from "How to play" on the start screen).
 const OB_KEY = "tm-onboarded";
@@ -1101,8 +1253,8 @@ const OB_STEPS = [
     art: () => ["strawberry", "banana", "grapes", "pineapple"].map((id) => `<div class="pcard">${fruitSVG(DECK.find((f) => f.id === id))}</div>`).join("") },
   { title: "Answer YES or NO. Out loud.", text: "He asks simple questions like \"Is it red?\". Tell the truth or lie, your choice. Mix it up to keep him guessing.",
     art: () => `<div class="ob-yn"><span class="btn yes">YES</span><span class="btn no">NO</span></div>`, eye: true },
-  { title: "He's watching your face.", text: "Officer Snoop reads your face and catches contradictions. When he thinks you lied: LIAR! and Mr. Whiskers gets squirted.",
-    art: () => `<div class="ob-cat">${catSVG(1, true)}</div>` },
+  { title: "He's watching your face.", text: "Officer Snoop reads your face with the Face ID sensor and catches contradictions. When he thinks you lied: LIAR!",
+    art: () => `<div class="liar-stamp ob-stamp">LIAR!</div>` },
   { title: "Practice first. Then score.", text: "First a practice round: a note tells you when to LIE and when to tell the TRUTH, 3 questions at a time. Then the real thing: every lie he catches scores for him, every lie that slips by scores for you.",
     art: () => `<div class="order lie ob-note">LIE<small>1 of 3</small></div>` },
 ];
@@ -1128,10 +1280,10 @@ function showOnboarding(done) {
   paint();
 }
 
-// ---------------------------------------------------------------- interrogation: cop + cat
+// ---------------------------------------------------------------- interrogation: the cop
 // Practice (12 known truths/lies about a visible fruit) teaches the cop your tells.
 // Then 3 rounds: you hold a fruit in your head, he asks 8 yes/no questions, and every
-// "LIAR!" squirts the cat. He seals his guess, you reveal, and the revealed answers
+// "LIAR!" scores for him. He seals his guess, you reveal, and the revealed answers
 // become new known truths/lies, so he keeps learning. The cop never sees your fruit
 // until his guess is sealed.
 const INT_ROUNDS = 3;
@@ -1148,7 +1300,7 @@ const COP_WARMUP_LIE = ["A lie. Noted.", "Lie! Writing that down.", "Fibber. Int
 const COP_WARMUP_TRUE = ["True. Noted.", "Mm-hm. Honest.", "That's true.", "Correct. Go on."];
 const COP_ROUND_OPEN = ["Alright, wise guy. What's the fruit?", "Let's try this again.", "Last chance to come clean."];
 const COP_BELIEVE = ["Hm. Fine.", "I'll allow it.", "…for now.", "Sure. Sure.", "Okay.", "Noted."];
-const COP_LIAR = ["LIAR! Sorry, Whiskers.", "Don't lie to me!", "Your face says otherwise!", "Nice try, pal!", "I saw that!"];
+const COP_LIAR = ["LIAR! Gotcha.", "Don't lie to me!", "Your face says otherwise!", "Nice try, pal!", "I saw that!"];
 const COP_REASK = ["Let me ask that again…", "Hold on. Once more…", "Humour me. Again…"];
 const COP_SUSPECT = ["Hmm… I'm watching you.", "I'll let that slide. For now.", "Something's off… keep talking."];
 const COP_DOESNT_ADD_UP = ["Hmm. That doesn't add up with what you said earlier…", "Funny. That clashes with your other answers…"];
@@ -1170,14 +1322,6 @@ function liarLine(e) {
   return pair ? `LIAR! ${pair[e.why.up ? 0 : 1]}` : pick(COP_LIAR);
 }
 const COP_LATE = { smileAfter: "Hold on… you smirked. LIAR!", blinkRebound: "Wait. All that blinking? LIAR!", other: "Hang on… changed my mind. LIAR!" };
-const CAT = [
-  { at: 0, level: 0, word: "bone dry" },
-  { at: 1, level: 1, word: "a bit damp" },
-  { at: 3, level: 2, word: "soaked and plotting" },
-  { at: 5, level: 3, word: "a puddle with ears" },
-];
-const catLevel = (n) => CAT.reduce((best, c) => (n >= c.at ? c : best), CAT[0]);
-
 function pcard(c, tag = "div") {
   const el = document.createElement(tag);
   el.className = "pcard" + (c ? "" : " back");
@@ -1195,25 +1339,18 @@ function copSay(text) {
   b.classList.add("pop");
 }
 
-function setCat(sprays) {
-  const lv = catLevel(sprays);
-  $("cat").innerHTML = catSVG(lv.level);
-  $("cat-state").textContent = lv.word;
-}
+// The live "lies caught" counter under the questions.
+function updateTally() { $("tally").textContent = String(state.interro?.callsMade ?? 0); }
 
-async function squirt() {
+async function liarHit() {
   const I = state.interro;
-  I.sprays++;
-  const pen = $("cat-pen");
-  pen.classList.remove("hit");
-  void pen.offsetWidth;
-  pen.classList.add("hit");
-  $("cat").innerHTML = catSVG(catLevel(I.sprays).level, true);
-  Sfx.play("spray");
-  Sfx.play("meow");
+  I.callsMade++;
+  updateTally();
+  $("tally").parentElement.classList.remove("bump");
+  void $("tally").offsetWidth;
+  $("tally").parentElement.classList.add("bump");
   haptic();
-  await wait(900);
-  setCat(I.sprays);
+  await wait(700);
 }
 
 // One question. Resolves with your answer, how long you took, and your face meanwhile.
@@ -1267,7 +1404,7 @@ function ask(q, { order = null, say = null, step = null, again = false } = {}) {
 
 function enterInterroScreen(tag, card) {
   show("interro");
-  $("pistol").innerHTML = pistolSVG();
+
   mountStage("stage-interro");
   state.tracker?.rec?.(true);
   setMood("sus");
@@ -1276,15 +1413,19 @@ function enterInterroScreen(tag, card) {
   $("order").hidden = true;
   $("liar-stamp").hidden = true;
   $("question").textContent = "";
-  setCat(state.interro.sprays);
+  updateTally();
 }
 
 async function startInterrogation() {
   Sfx.play("click");
+  const name = state.player || "Player 1";
+  const profile = (await Profiles.load(name)) || newProfile(name);
+  const gameId = `g${Date.now()}`;
   const I = state.interro = {
+    profile, gameId, gameExamples: [], model: null, modelRel: 0, priorModel: null,
     // Practice lies are told on instruction, which slows people down in a way real lies
-  // don't, so he learns your face from practice but your hesitation only from real rounds.
-    alive: true, mem: new CopMemory({ warmupLatency: false }), base: null, round: 0, sprays: 0,
+    // don't, so he learns your face from practice but your hesitation only from real rounds.
+    alive: true, mem: new CopMemory({ warmupLatency: false, habits: profile.habits }), base: null, round: 0, callsMade: 0,
     escapes: 0, calls: { right: 0, wrong: 0 }, lies: { told: 0, caught: 0 }, answers: [], current: null,
     score: { you: 0, cop: 0 },
     rawFile: `game-${new Date().toISOString().replace(/[:.]/g, "-")}`,
@@ -1328,6 +1469,10 @@ async function startInterrogation() {
     f: { ...answerFeatures(r.frames, r.latency, baseFor(r.pre, I.base)), ...(afterFeatures(post || [], r.frames) || {}) }, lie,
   }));
   I.mem.learnWarmup(warm);
+  // Practice answers become labelled examples for this player's personal model.
+  raw.forEach(({ r, lie }) => I.gameExamples.push({ x: featureVector(r.pre, r.frames, r.latency), lie, phase: "practice" }));
+  saveGame(I);
+  trainPersonalModel(I);
   glog("detector-trained", { after: "warm-up", answers: warm.length, lies: warm.filter((x) => x.lie).length,
     warmup: warm.map((x) => ({ lie: x.lie, f: roundAll(x.f) })),
     model: I.mem.det.model.map((m) => ({ k: m.key, d: r2(m.d), dObs: r2(m.dObs) })) });
@@ -1335,9 +1480,10 @@ async function startInterrogation() {
   $("order").hidden = true;
   $("question").textContent = "";
   setMood("squint");
-  copSay(top && Math.abs(top.dObs) >= 0.5
-    ? `Interesting. When you lie: ${top.says.toLowerCase()}. Noted.`
-    : "Hmm. Cool customer. We'll see about that.");
+  const studied = I.profile.games.length - 1;
+  copSay(I.modelRel > 0 ? `I've studied you for ${studied} games, ${I.profile.name}. I know your face now.`
+    : top && Math.abs(top.dObs) >= 0.5 ? `Interesting. When you lie: ${top.says.toLowerCase()}. Noted.`
+      : "Hmm. Cool customer. We'll see about that.");
   await wait(3000);
   goPick();
 }
@@ -1368,8 +1514,10 @@ async function runRound() {
     copSay(reaskOf != null ? pick(COP_REASK) : i === 1 ? "Answer me this." : pick(["Next.", "And…", "Now then.", "Tell me…"]));
     const r = await ask(q, { again: reaskOf != null });
     const fRaw = answerFeatures(r.frames, r.latency, baseFor(r.pre, I.base));
-    const e = round.hear(q, r.ans, fRaw, reaskOf);
-    Object.assign(e, { latency: r.latency, snaps: r.snaps, round: I.round, rawFrames: { pre: r.pre, during: r.frames, post: [] } });
+    const fv = featureVector(r.pre, r.frames, r.latency);
+    const model = I.model ? { p: predict(I.model, fv), rel: I.modelRel } : null;
+    const e = round.hear(q, r.ans, fRaw, reaskOf, model);
+    Object.assign(e, { latency: r.latency, snaps: r.snaps, round: I.round, fv, rawFrames: { pre: r.pre, during: r.frames, post: [] } });
     const logAnswer = (extra = {}) => glog("round-answer", { round: I.round, i, q: q.id, reaskOf, ans: r.ans, latencyMs: Math.round(r.latency),
       pFace: r2(e.pFace), p: r2(e.p), called: e.called, flip: e.flip, late: e.late, frames: r.frames.length, fps: fpsOf(r.frames),
       snaps: r.snaps.length, lieRate: r2(I.mem.lieRate), f: roundAll(e.f), raw: roundAll(fRaw), ...extra });
@@ -1409,7 +1557,7 @@ async function liarCall(line) {
   Sfx.play("siren");
   shake();
   copSay(line);
-  await squirt();
+  await liarHit();
   await wait(400);
   $("liar-stamp").hidden = true;
   setMood("sus");
@@ -1420,7 +1568,7 @@ function goReveal() {
   show("reveal");
   Sfx.play("stamp");
   $("rv-title").textContent = "The cop has sealed his guess";
-  $("rv-lede").textContent = "Now tap the fruit you really picked. Honestly. The cat is watching.";
+  $("rv-lede").textContent = "Now tap the fruit you really picked. Honestly. He's watching.";
   $("envelope").classList.remove("open");
   $("env-card").replaceChildren();
   $("rv-evidence").hidden = true;
@@ -1442,6 +1590,9 @@ async function revealRound(secretIdx) {
   const { round, log, guess } = I.current;
   // Now we know the truth of every answer this round (the cop learns from it, too).
   const { lies, caught, slipped, falseCalls, points } = round.reveal(secretIdx);
+  log.forEach((e) => I.gameExamples.push({ x: e.fv, lie: e.lie ? 1 : 0, phase: "round" }));
+  saveGame(I);
+  trainPersonalModel(I);
   log.forEach((e, k) => {
     rawRecord(I, { phase: "round", round: I.round, i: k + 1, q: e.q.id, reask: e.reaskOf != null, ans: e.ans, lie: e.lie ? 1 : 0,
       latencyMs: Math.round(e.latency), called: e.called, flip: e.flip, late: e.late, pFace: r2(e.pFace), fruit: secret.id }, e.rawFrames || {});
@@ -1464,7 +1615,7 @@ async function revealRound(secretIdx) {
   $("envelope").classList.add("open");
   $("env-card").replaceChildren(pcard(DECK[guess]));
   const busted = guess === secretIdx;
-  if (busted) { I.sprays++; shake(); haptic(); } else I.escapes++; // naming the fruit = one big squirt
+  if (busted) { shake(); haptic(); } else I.escapes++;
   const youWin = points.you > points.cop, copWin = points.cop > points.you;
   $("rv-title").textContent = youWin ? `You win the round, ${points.you}–${points.cop}!`
     : copWin ? `The cop wins it, ${points.cop}–${points.you}.` : `Dead heat, ${points.you}–${points.cop}.`;
@@ -1503,14 +1654,14 @@ async function revealRound(secretIdx) {
 let caseRaf = 0;
 function goCase() {
   const I = state.interro;
-  glog("case-closed", { escapes: I.escapes, sprays: I.sprays, lies: I.lies, calls: I.calls, score: I.score });
+  scoreGame(I);
+  renderNotebook(I);
+  glog("case-closed", { escapes: I.escapes, liarCalls: I.callsMade, lies: I.lies, calls: I.calls, score: I.score });
   state.tracker?.rec?.(false);
   show("case");
   $("case-no2").textContent = `Case #${String(Math.floor(1000 + Math.random() * 9000))}`;
   $("case-escapes").textContent = `${I.score.you}–${I.score.cop}`;
-  const lv = catLevel(I.sprays);
-  $("case-cat").innerHTML = catSVG(lv.level);
-  $("case-cat-state").textContent = `Mr. Whiskers: ${lv.word}`;
+  $("case-caught").textContent = `${I.lies.caught}/${I.lies.told}`;
   const margin = I.score.you - I.score.cop;
   $("case-title").textContent = margin >= 6 ? "Untouchable" : margin > 0 ? "Slippery customer" : margin === 0 ? "Hung jury" : margin > -6 ? "Sloppy criminal" : "Book 'em";
   const calls = I.calls.right + I.calls.wrong;
@@ -1525,7 +1676,7 @@ function goCase() {
   if (!tells.length) {
     const li = document.createElement("li");
     li.className = "tell empty";
-    li.textContent = "No clear tell. Your lies looked just like your truths. Mr. Whiskers thanks you.";
+    li.textContent = "No clear tell. Your lies looked just like your truths. Nicely done.";
     list.appendChild(li);
   }
   for (const t of tells) {
@@ -1538,7 +1689,7 @@ function goCase() {
     list.appendChild(li);
   }
 
-  // Replay: the lie the cop was surest about (or the time he soaked the cat for nothing).
+  // Replay: the lie the cop was surest about (or a true answer he wrongly called a lie).
   cancelAnimationFrame(caseRaf);
   const withPics = I.answers.filter((e) => e.snaps?.length > 3);
   const lie = withPics.filter((e) => e.lie).sort((a, b) => b.pFace - a.pFace)[0];
@@ -1547,7 +1698,7 @@ function goCase() {
   const panel = $("case-replay-panel");
   panel.hidden = !clip;
   if (clip) {
-    $("case-replay-title").textContent = lie ? "Caught on camera" : "The cat got soaked for this";
+    $("case-replay-title").textContent = lie ? "Caught on camera" : "He wrongly called this a lie";
     $("case-replay-cap").textContent = `Round ${clip.round}: "${clip.q.text}" You said ${clip.ans ? "YES" : "NO"}, ${clip.lie ? "a lie" : "the truth"}. Your face alone made the cop ${Math.round(100 * clip.pFace)}% sure it was a lie. Half speed. These pictures stay on this phone.`;
     const snaps = clip.snaps;
     const t0 = snaps[0].t, len = Math.max(1, snaps[snaps.length - 1].t - t0);

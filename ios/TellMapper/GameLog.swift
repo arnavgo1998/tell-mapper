@@ -63,6 +63,33 @@ final class GameLog {
         }
     }
 
+    // MARK: player profiles (what the cop has learned about each player), Documents/profiles/<name>.json
+
+    private func profileURL(_ name: String) -> URL? {
+        let safe = name.filter { $0.isLetter || $0.isNumber || $0 == " " || $0 == "-" }.prefix(40)
+        guard !safe.isEmpty else { return nil }
+        let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("profiles", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir.appendingPathComponent(String(safe) + ".json")
+    }
+
+    func saveProfile(name: String, json: String) {
+        guard let url = profileURL(name) else { return }
+        queue.async { try? json.data(using: .utf8)?.write(to: url, options: .atomic) }
+    }
+
+    /// The profile's JSON text, or nil if there isn't one.
+    func loadProfile(name: String) -> String? {
+        guard let url = profileURL(name) else { return nil }
+        return queue.sync { try? String(contentsOf: url, encoding: .utf8) }
+    }
+
+    func profileNames() -> [String] {
+        let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("profiles", isDirectory: true)
+        let files = (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
+        return files.filter { $0.pathExtension == "json" }.map { $0.deletingPathExtension().lastPathComponent }.sorted()
+    }
+
     /// A ready-made JSON line (from the page).
     func write(_ line: String) {
         print("[TellMapper]", line)

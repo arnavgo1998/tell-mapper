@@ -7,6 +7,7 @@
 // No DOM in here, so it can be tested with plain Node.
 
 import { BLEND_NAMES } from "./analysis.js";
+import { blend } from "./learner.js";
 
 const IDX = Object.fromEntries(BLEND_NAMES.map((n, i) => [n, i]));
 
@@ -298,9 +299,11 @@ const minus = (f, ref) => Object.fromEntries(Object.entries(f).map(([k, v]) => [
 export class CopMemory {
   // warmupLatency false: the warm-up doesn't teach hesitation (reading a LIE note slows
   // you down in a way real lies don't), so timing is learned from real rounds only.
-  constructor({ priorLieRate = 0.35, priorWeight = 4, detector = {}, warmupLatency = true } = {}) {
+  // habits: what was learned about this player in earlier games (see habits()), if any.
+  constructor({ priorLieRate = 0.35, priorWeight = 4, detector = {}, warmupLatency = true, habits = null } = {}) {
     this.detOpts = detector;
     this.warmupLatency = warmupLatency;
+    this.savedHabits = habits;
     this.history = [];      // raw measurements of every answer so far, in order
     this.samples = [];      // answers whose truth we know, as {f (relative), lie, w, warm}
     this.rounds = [];       // {lies, n} per revealed round
@@ -308,6 +311,11 @@ export class CopMemory {
     // His own track record: how often his "LIAR!" calls are right, and how often an answer he
     // believed turns out to be a lie. Used when working out the secret.
     this.record = { calls: 0, right: 0, believed: 0, missed: 0 };
+    if (habits) {
+      if (habits.reask) this.reask = { ...habits.reask };
+      if (habits.record) this.record = { ...habits.record };
+      if (habits.rounds) this.rounds = habits.rounds.slice(-6);
+    }
     this.priorLieRate = priorLieRate;
     this.priorWeight = priorWeight;
     this.det = trainDetector([]);
@@ -349,6 +357,9 @@ export class CopMemory {
   }
   predict(fRel) { return this.det.predict(fRel); }
   // After a reveal: [{f (relative), lie}].
+  // What to remember about this player for next time.
+  habits() { return { reask: this.reask, record: this.record, rounds: this.rounds.slice(-6) }; }
+
   // Starts from sensible defaults and adjusts to each player as rounds are revealed.
   get callPrecision() { const w = 6; return Math.max(0.55, Math.min(0.95, (this.record.right + 0.85 * w) / (this.record.calls + w))); }
   get missRate() { const w = 6; return Math.max(0.05, Math.min(0.45, (this.record.missed + 0.25 * w) / (this.record.believed + w))); }
@@ -388,10 +399,10 @@ export class CopMemory {
 // answer by (1 - chance it was a lie).
 // Tuned with simulated players (tests/interrogation.test.mjs): 8 questions and a 50% bar
 // let an honest player get caught ~96% of the time, a poker face escape ~83%, and a
-// leaky face get caught about twice as often, with ~2 sprays a round.
+// leaky face get caught about twice as often, with ~2 "LIAR!" calls a round.
 export const QUESTIONS_PER_ROUND = 8;
 // Raised from 0.5 to 0.6 after replaying three real games: wrong calls 10 → 3, lies caught 25 → 21.
-// Between SUSPECT_AT and LIAR_AT he says he's suspicious but doesn't squirt.
+// Between SUSPECT_AT and LIAR_AT he says he's suspicious but doesn't call it.
 export const LIAR_AT = 0.6;
 export const SUSPECT_AT = 0.45;
 export const TRUST_AFTER_CALLS = 2;
@@ -464,9 +475,12 @@ export class Round {
   }
 
   // Hear an answer. Flip-flopping on a re-ask is an automatic "LIAR!".
-  hear(q, ans, fRaw, reaskOf = null) {
+  // model: { p, rel } from the player's personal model (learner.js): its chance this is a lie and
+  // how much say it has earned. Blended into the face reading.
+  hear(q, ans, fRaw, reaskOf = null, model = null) {
     const { rel, hid } = this.mem.observe(fRaw);
-    const e = { q, ans, f: rel, hid, pFace: this.mem.predictIn(rel, reaskOf != null), reaskOf, called: false, flip: false, late: false, p: 0 };
+    const e = { q, ans, f: rel, hid, reaskOf, called: false, flip: false, late: false, p: 0, model };
+    e.pFace = blend(this.mem.predictIn(rel, reaskOf != null), model?.p ?? 0.5, model?.rel ?? 0);
     this.log.push(e);
     if (!this.cs.asked.includes(q.id)) this.cs.asked.push(q.id);
     if (reaskOf != null) {
@@ -485,7 +499,7 @@ export class Round {
   after(e, postRaw) {
     if (e.called || !postRaw) return false;
     Object.assign(e.f, this.mem.addPost(e.hid, postRaw));
-    e.pFace = this.mem.predictIn(e.f, e.reaskOf != null);
+    e.pFace = blend(this.mem.predictIn(e.f, e.reaskOf != null), e.model?.p ?? 0.5, e.model?.rel ?? 0);
     this.rebuild();
     e.p = this.lieChance(this.log.indexOf(e));
     if (e.p >= this.callAt && e.pFace >= this.faceVeto) { e.called = true; e.late = true; this.judge(e); return true; }

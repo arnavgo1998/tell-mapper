@@ -91,7 +91,7 @@ function tally(label, makeFace, lieChance, games = 400) {
     callsPerRound: t.calls / t.rounds,
   };
   const pc = (x) => `${Math.round(100 * x)}%`.padStart(4);
-  console.log(`${label.padEnd(40)} cop wins ${pc(r.winRate)} · lies caught ${pc(r.catchRate)} · false calls/round ${r.falsePerRound.toFixed(2)} · sprays/round ${r.callsPerRound.toFixed(1)} · re-asks/round ${(t.reasks / t.rounds).toFixed(1)} · flip-flops/round ${(t.flips / t.rounds).toFixed(1)} · "you smirked"/round ${(t.late / t.rounds).toFixed(2)}`);
+  console.log(`${label.padEnd(40)} cop wins ${pc(r.winRate)} · lies caught ${pc(r.catchRate)} · false calls/round ${r.falsePerRound.toFixed(2)} · LIAR! calls/round ${r.callsPerRound.toFixed(1)} · re-asks/round ${(t.reasks / t.rounds).toFixed(1)} · flip-flops/round ${(t.flips / t.rounds).toFixed(1)} · "you smirked"/round ${(t.late / t.rounds).toFixed(2)}`);
   return r;
 }
 

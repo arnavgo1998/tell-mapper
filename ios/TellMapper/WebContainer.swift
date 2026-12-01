@@ -70,6 +70,18 @@ struct WebContainer: UIViewRepresentable {
                 UIApplication.shared.isIdleTimerDisabled = false
             case "log":
                 GameLog.shared.write((body["text"] as? String) ?? "")
+            case "profile-save":
+                GameLog.shared.saveProfile(name: (body["name"] as? String) ?? "", json: (body["json"] as? String) ?? "")
+            case "profile-load":
+                let name = (body["name"] as? String) ?? ""
+                // Profile files are JSON, which is valid JavaScript, so they can be passed straight in.
+                let json = GameLog.shared.loadProfile(name: name) ?? "null"
+                web?.evaluateJavaScript("window.TellMapperNative && TellMapperNative.profile && TellMapperNative.profile(\(json))", completionHandler: nil)
+            case "profile-list":
+                let names = GameLog.shared.profileNames()
+                let data = (try? JSONSerialization.data(withJSONObject: names)) ?? Data("[]".utf8)
+                let list = String(data: data, encoding: .utf8) ?? "[]"
+                web?.evaluateJavaScript("window.TellMapperNative && TellMapperNative.profiles && TellMapperNative.profiles(\(list))", completionHandler: nil)
             case "raw":
                 GameLog.shared.writeRaw(file: (body["file"] as? String) ?? "", (body["text"] as? String) ?? "")
             case "rec":

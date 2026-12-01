@@ -52,9 +52,12 @@ The simulator can't do face tracking. Test on a real iPhone X or newer, not an S
   ```bash
   node tests/analysis.test.mjs
   node tests/interrogation.test.mjs
+  node tests/learner.test.mjs
   ```
-- The interrogation mode (cop + cat) lives in `web/interrogation.js` (logic, no DOM) and the "interrogation" section of `web/app.js` (screens). Its balance (8 questions, "LIAR!" at 60%, face veto 0.35) was chosen by replaying real games from the phone's game log (`Documents/tellmapper-log.jsonl`, copy it off with `xcrun devicectl device copy from …`); the simulated players in `tests/interrogation.test.mjs` are a safety check, not a prediction. Re-run them after changing the detector.
+- The interrogation mode (the cop) lives in `web/interrogation.js` (logic, no DOM) and the "interrogation" section of `web/app.js` (screens). Its balance (8 questions, "LIAR!" at 60%, face veto 0.35) was chosen by replaying real games from the phone's game log (`Documents/tellmapper-log.jsonl`, copy it off with `xcrun devicectl device copy from …`); the simulated players in `tests/interrogation.test.mjs` are a safety check, not a prediction. Re-run them after changing the detector.
 - Raw face data: every answer's full sensor stream (51 face values + head pose + phone twist, 60/s, from before the question to after the answer, with its truth label) is saved per game in `Documents/raw/game-<time>.jsonl` (newest 40 games). Frame = `[ms since question, 51 × value×1000, 6 × pose×100, twist×1000]`. Copy with `xcrun devicectl device copy from … --source Documents/raw/<file>`; list with `xcrun devicectl device info files … --domain-type appDataContainer`. Use it to look for real tells (validate across games, not within one).
+- Personal lie model: `web/learner.js` (235 numbers per answer from the raw stream, regularised logistic regression trained on the phone, ~10 KB). Player profiles (labelled answers, per-game learning-curve scores, the cop's habits) are saved per player in `Documents/profiles/<name>.json` (browser: localStorage). At the end of each game the model trained on earlier games scores this game (`games[].heldOut`); it only gets a say in "LIAR!" calls once `MIN_GAMES` (3) games are scored well (`reliability()`). Tests: `node tests/learner.test.mjs`.
+- Analysis of real recordings: `tools/raw_tells.py` (signals consistent across games) and `tools/learning_curve.mjs` (train on some games, test on others). Real data decides; the simulated players in the tests are only a safety check.
 - The app sends small camera pictures (`TellMapperNative.snap`) while a face stage is on screen (`cmd: rec`). They feed the live preview and the replays, live only in memory, and are never exported.
 
 ## Art (for whoever polishes the graphics)
@@ -64,8 +67,6 @@ The game uses 12 fruits (it used to use playing cards).
 All drawn art lives in `web/art.js` as functions returning SVG strings. The game only calls these, so they can be redrawn freely (hand-written SVG, or swap in image files) as long as the signatures and states stay the same:
 
 - `fruitSVG(fruit)` — one of the 12 fruits on a card-shaped tile, viewBox 100×140, shown from ~85 px wide (pick grid) up to ~150 px, with its name underneath. `fruit` comes from `DECK` in `web/interrogation.js` (`{ id, name, colour, …features }`). The drawing must show what the questions ask about: the colour (red, yellow, green, orange, purple) and the one obvious feature (strawberry seeds on the outside, cherries as a pair, a long banana, a spiky pineapple, a striped watermelon, a fuzzy peach). Lemon and lime are the sour ones.
-- `catSVG(level, shock)` — Mr. Whiskers, viewBox 124×112, shown ~104 px wide. `level` 0 dry and smug · 1 damp and annoyed · 2 soaked (slicked fur, puddle) · 3 drenched (towel on head). `shock = true` is the instant the water hits (fur puffs, eyes huge). Elements with class `drip` / `splash` are animated by `web/styles.css`.
-- `pistolSVG()` — the water pistol pointing left, viewBox 70×48.
 - Gradient/clip ids must be unique per call (use the `nid()` helper): the same art appears many times on one page.
 - Style: the game is a chunky cartoon game show (cobalt background, ink outlines, hard offset shadows). Fonts: Bungee (display), Rubik (body).
 - Preview everything at phone size by serving `web/` (`python3 -m http.server`) and opening a scratch page that imports `art.js`; check the 12-card pick grid at 430 px wide.

@@ -26,16 +26,25 @@
           <span class="row alt">MAPPER</span>
         </h1>
         <span class="sticker s1">No poker faces allowed</span>
-        <p class="lede">Lie to Officer Snoop. He reads your face, and every time he catches you, Mr. Whiskers gets squirted.</p>
+        <p class="lede">Lie to Officer Snoop. He reads your face with the Face ID sensor and learns your tells, game after game.</p>
       </header>
 
       <div class="how-cards">
         <div class="how-card c1"><span class="num">1</span><b>Practice</b><span>12 questions about a fruit the cop can see: lie on 3, tell the truth on 3, and repeat. He learns what your lies look like.</span></div>
         <div class="how-card c2"><span class="num">2</span><b>Lie to the cop</b><span>Pick a fruit in your head. He gets 8 yes/no questions. Lie whenever you like. Say your answers out loud.</span></div>
-        <div class="how-card c3"><span class="num">3</span><b>Save the cat</b><span>Every <q>LIAR!</q> squirts Mr. Whiskers and scores for the cop. Every lie that slips by scores for you. Naming your fruit is +2.</span></div>
+        <div class="how-card c3"><span class="num">3</span><b>Beat the cop</b><span>Every lie he catches scores for him. Every lie that slips by scores for you. Naming your fruit is +2.</span></div>
       </div>
 
       <p id="sensor-line" class="sensor-line"></p>
+
+      <div class="player-pick">
+        <span class="label">Who's playing?</span>
+        <div class="player-chips" id="player-chips"></div>
+        <form class="new-player" id="new-player" hidden>
+          <input id="player-name" maxlength="20" autocomplete="off" placeholder="Your name" aria-label="Your name">
+          <button class="btn secondary" type="submit">Save</button>
+        </form>
+      </div>
 
       <div class="actions">
         <button id="btn-interro" class="btn primary" type="button">Face the cop</button>
@@ -235,13 +244,8 @@
         </div>
         <div class="liar-stamp" id="liar-stamp" hidden>LIAR!</div>
       </div>
-      <div class="cat-row">
-        <div class="cat-pen" id="cat-pen" role="img" aria-label="Mr. Whiskers the cat">
-          <span class="cat" id="cat"></span>
-          <span class="stream" aria-hidden="true"></span>
-          <span class="pistol" id="pistol" aria-hidden="true"></span>
-        </div>
-        <div class="cat-info"><b>Mr. Whiskers</b><span id="cat-state">bone dry</span></div>
+      <div class="iq-row">
+        <div class="tally"><b id="tally">0</b><span>lies caught</span></div>
         <div class="stage pip" id="stage-interro"></div>
       </div>
     </section>
@@ -258,7 +262,7 @@
     <section hidden id="screen-reveal" class="screen">
       <h2 class="title-sticker" id="rv-title">The cop has sealed his guess</h2>
       <div class="envelope" id="envelope"><span class="env-seal">✉️🔒</span><div class="env-card" id="env-card"></div></div>
-      <p class="lede" id="rv-lede">Now tap the fruit you really picked. Honestly. The cat is watching.</p>
+      <p class="lede" id="rv-lede">Now tap the fruit you really picked. Honestly. He's watching.</p>
       <div class="deck-grid tappable" id="reveal-grid"></div>
       <section class="panel" id="rv-evidence" hidden>
         <h3>The evidence</h3>
@@ -275,7 +279,7 @@
         <header class="rs-head"><span>Case closed</span><span class="mono" id="case-no2">Case #0000</span></header>
         <div class="case-top">
           <div class="case-big"><span id="case-escapes">0–0</span><small>you vs the cop</small></div>
-          <div class="case-cat"><span id="case-cat"></span><small id="case-cat-state">bone dry</small></div>
+          <div class="case-big"><span id="case-caught">0/0</span><small>lies he caught</small></div>
         </div>
         <h2 id="case-title"></h2>
         <p class="rs-sub" id="case-sub"></p>
@@ -284,6 +288,12 @@
         <h3 id="case-replay-title">Caught on camera</h3>
         <div class="case-clip"><img id="case-clip-img" alt=""><span class="clip-time mono" id="case-clip-time"></span></div>
         <p class="fine" id="case-replay-cap"></p>
+      </section>
+      <section class="panel notebook" id="notebook">
+        <h3 id="nb-title">Snoop's notebook</h3>
+        <p class="nb-lede" id="nb-lede"></p>
+        <div class="nb-curve" id="nb-curve" aria-label="How well he read each new game"></div>
+        <p class="fine" id="nb-fine"></p>
       </section>
       <section class="panel">
         <h3>Your tells</h3>

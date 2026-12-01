@@ -417,29 +417,10 @@ q { quotes: "“" "”"; font-weight: 700; }
   font: 3rem var(--f-display); color: var(--tomato); border: 6px solid var(--tomato); border-radius: 12px;
   padding: 0 16px; background: rgba(255, 248, 231, 0.92); animation: stamp 0.35s cubic-bezier(.2, 1.8, .4, 1) both; z-index: 2;
 }
-.cat-row { display: flex; align-items: center; gap: 12px; }
-.cat-pen { position: relative; width: 168px; height: 96px; flex: none; }
-.cat { position: absolute; left: 0; bottom: 0; width: 104px; height: 96px; transform-origin: 50% 100%; }
-.cat-art { width: 100%; height: 100%; overflow: visible; filter: drop-shadow(3px 3px 0 rgba(21, 16, 24, 0.35)); }
-.cat-pen.hit .cat { animation: cat-hit 0.6s ease-in-out; }
-.cat-art .splash circle { animation: splash 0.7s ease-out both; transform-box: fill-box; transform-origin: center; }
-@keyframes splash { from { transform: scale(0.2) translateX(10px); opacity: 1; } to { transform: scale(1.4) translateX(-6px); opacity: 0; } }
-.cat-art .drip { animation: drip 1.6s ease-in infinite; }
-.cat-art .d1 { animation-delay: 0.4s; } .cat-art .d2 { animation-delay: 0.8s; } .cat-art .d3 { animation-delay: 1.1s; }
-@keyframes drip { 0%, 60% { transform: none; opacity: 1; } 100% { transform: translateY(10px); opacity: 0; } }
-@keyframes cat-hit { 0%, 100% { transform: none; } 20% { transform: translateX(-8px) rotate(-12deg); } 50% { transform: translateX(4px) rotate(8deg); } 80% { transform: translateX(-3px) rotate(-4deg); } }
-.pistol { position: absolute; right: 0; bottom: 30px; width: 56px; }
-.pistol-art { width: 100%; display: block; }
-.cat-pen.hit .pistol { animation: recoil 0.3s ease-out; }
-@keyframes recoil { 30% { transform: translateX(8px) rotate(10deg); } }
-.stream {
-  position: absolute; right: 52px; bottom: 48px; height: 6px; width: 0; border-radius: 99px;
-  background: repeating-linear-gradient(90deg, #6fd3ff 0 10px, #2f9bff 10px 16px); border: 2px solid var(--ink); opacity: 0;
-}
-.cat-pen.hit .stream { animation: squirt 0.7s ease-out; }
-@keyframes squirt { 0% { width: 0; opacity: 1; } 40% { width: 36px; opacity: 1; } 100% { width: 36px; opacity: 0; } }
-.cat-info { display: grid; color: var(--paper); font-size: 0.85rem; margin-right: auto; }
-.cat-info b { font: 1rem var(--f-display); }
+.iq-row { display: flex; align-items: center; gap: 12px; justify-content: space-between; }
+.tally { display: grid; justify-items: center; color: var(--paper); font-weight: 700; font-size: 0.8rem; }
+.tally b { font: 2.2rem/1 var(--f-display); color: var(--lemon); -webkit-text-stroke: 1.5px var(--ink); }
+.tally.bump b { animation: stamp 0.35s cubic-bezier(.2, 1.8, .4, 1) both; }
 
 .deck-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; width: 100%; max-width: 380px; }
 .pcard {
@@ -487,9 +468,8 @@ q { quotes: "“" "”"; font-weight: 700; }
 .lat i { display: block; height: 100%; background: var(--cobalt); }
 .qa.is-lie .lat i { background: var(--tomato); }
 .case-top { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; align-items: center; text-align: center; }
-.case-big span { display: block; font: 3rem/1 var(--f-display); }
-.case-cat span { display: block; width: 110px; height: 100px; margin: 0 auto; }
-.case-big small, .case-cat small { font-weight: 700; font-size: 0.8rem; }
+.case-big span { display: block; font: 2.6rem/1 var(--f-display); }
+.case-big small { font-weight: 700; font-size: 0.8rem; }
 .case-clip { position: relative; width: min(100%, 260px); aspect-ratio: 3 / 4; margin: 0 auto; border: var(--line); border-color: var(--tomato); outline: 3px solid var(--ink); border-radius: 14px; overflow: hidden; background: var(--ink); }
 .case-clip img { width: 100%; height: 100%; object-fit: cover; display: block; }
 
@@ -503,8 +483,29 @@ q { quotes: "“" "”"; font-weight: 700; }
 .ob-text { margin: 0; font-weight: 500; text-align: center; color: var(--ink); }
 .ob-yn { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; width: 220px; }
 .ob-yn .btn { font: 1.3rem var(--f-display); padding: 12px 0; text-align: center; cursor: default; }
-.ob-cat { width: 130px; height: 118px; }
 .ob-note { transform: rotate(-4deg); }
 .ob-dots { display: flex; gap: 8px; }
 .ob-dots i { width: 10px; height: 10px; border-radius: 50%; border: 2px solid var(--ink); background: var(--paper); }
 .ob-dots i.on { background: var(--tomato); }
+
+/* Who's playing? */
+.player-pick { display: grid; gap: 8px; justify-items: center; }
+.player-pick .label { color: var(--paper); font-weight: 700; }
+.player-chips { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; }
+.player-chip { font: 700 0.95rem var(--f-body); padding: 7px 14px; border-radius: 99px; border: var(--line); background: var(--paper); box-shadow: var(--pop-sm); cursor: pointer; }
+.player-chip.on { background: var(--lemon); }
+.player-chip.add { background: transparent; color: var(--paper); border-color: var(--paper); box-shadow: none; }
+.new-player { display: flex; gap: 8px; }
+.new-player input { font: 700 1rem var(--f-body); padding: 10px 12px; border: var(--line); border-radius: 12px; width: 180px; }
+.new-player .btn { padding: 10px 14px; }
+
+/* Snoop's notebook: the learning curve */
+.nb-lede { margin: 0 0 10px; font-weight: 700; }
+.nb-curve { position: relative; display: flex; align-items: flex-end; gap: 6px; height: 120px; padding: 0 4px 18px; border-bottom: 2px solid var(--ink); }
+.nb-bar { position: relative; flex: 1; max-width: 34px; height: 100%; display: flex; align-items: flex-end; }
+.nb-bar i { display: block; width: 100%; background: var(--pink); border: 2px solid var(--ink); border-radius: 6px 6px 0 0; }
+.nb-bar.good i { background: var(--mint); }
+.nb-bar.empty i { border-style: dashed; background: transparent; }
+.nb-bar small { position: absolute; bottom: -17px; left: 50%; transform: translateX(-50%); font: 700 0.62rem var(--f-body); white-space: nowrap; }
+.nb-coin { position: absolute; left: 0; right: 0; border-top: 2px dashed rgba(21, 16, 24, 0.35); font: 700 0.6rem var(--f-body); color: var(--paper-dim); text-align: right; padding-right: 2px; }
+.ob-stamp { position: static; transform: rotate(-8deg); font-size: 2.4rem; animation: none; }
