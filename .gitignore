@@ -7,3 +7,4 @@ build/
 ios/TellMapper/Info.plist
 .vercel
 node_modules/
+ios/Signing.local.xcconfig

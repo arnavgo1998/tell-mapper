@@ -1,0 +1,11 @@
+// Code signing for running the app on your own iPhone.
+// Put your own values in ios/Signing.local.xcconfig (git-ignored, so they stay off GitHub):
+//
+//   DEVELOPMENT_TEAM = <your Apple team ID>        (Xcode ▸ Settings ▸ Accounts, or the Signing tab)
+//   PRODUCT_BUNDLE_IDENTIFIER = com.<yourname>.tellmapper
+//
+// Free Apple accounts need a bundle ID that nobody else uses.
+PRODUCT_BUNDLE_IDENTIFIER = com.example.tellmapper
+DEVELOPMENT_TEAM =
+
+#include? "Signing.local.xcconfig"

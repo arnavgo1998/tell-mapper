@@ -23,7 +23,12 @@ The owner is not a developer. They know maths and tech concepts and prefer plain
    xcodegen generate
    ```
    This creates `TellMapper.xcodeproj`. It is git-ignored, so regenerate it after changing `project.yml` or adding files.
-3. In `project.yml`, change `PRODUCT_BUNDLE_IDENTIFIER` to something unique, such as `com.<name>.tellmapper`. Free Apple accounts need a unique ID. Then regenerate.
+3. Create `ios/Signing.local.xcconfig` (git-ignored, so it never reaches GitHub) with the owner's Apple team ID and a unique bundle ID:
+   ```
+   DEVELOPMENT_TEAM = <team ID>
+   PRODUCT_BUNDLE_IDENTIFIER = com.<name>.tellmapper
+   ```
+   Free Apple accounts need a unique ID. `ios/Signing.xcconfig` (committed) holds placeholders and includes the local file. Don't put personal signing values in `project.yml`. Then regenerate.
 4. Open the project:
    ```bash
    open TellMapper.xcodeproj
